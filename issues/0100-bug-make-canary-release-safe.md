@@ -5,7 +5,7 @@
 - Completed: {YYYY-MM-DD}
 - Model: GPT-5
 - Branch: feature/fix-canary-release
-- Polished: 2026-07-30
+- Polished: 2026-12-01
 
 ## 目的
 
@@ -42,6 +42,7 @@ dry-run は予定 command の一部を表示するだけで、preflight、candid
 確認 prompt は `(Y/n)` と表示する一方、Enter を cancel として扱う。
 
 Python 用の `pyproject.toml`、`uv.lock`、ruff、ty、pytest、CI / prek 経路は存在しない。
+`.gitignore` は Rust の `target/` などだけを対象にし、`.venv`、`__pycache__`、`.pytest_cache`、`.ruff_cache` を含まない。
 
 ## issue 0099 との境界
 
@@ -109,7 +110,7 @@ tag は既存運用と同じ lightweight tag とする。
 
 ## preflight
 
-file、index、local branch / tag を変更する前に、`git ls-remote` で target version に対応する local / remote ref を取得して state を分類する。
+file、index、local branch / tag を変更する前に、`git ls-remote` で remote ref を、local repository から local ref を取得して state を分類する。
 common preflight と state 分類は、Fresh の次 version 検証より先に行う。
 これにより、同じ target version の Prepared / Published 再実行を current version だけで誤って拒否しない。
 
@@ -209,7 +210,7 @@ target version ごとに、local `refs/canary/<version>`、`refs/canary-attempt/
 
 - primary `HEAD == origin/develop`
 - current version は target の直前
-- local prepared ref と local / remote target tag は存在しない
+- local prepared ref と local / remote target tag、`refs/canary-attempt/<version>` は存在しない
 
 一時 worktree の全検証成功後、candidate commit を `refs/canary/<version>` に保存し、同じ commit を指す local lightweight tag を作る。
 `git update-ref --stdin` の transaction で、両 ref の old object が zero であることを検証してから同時作成する。
@@ -312,6 +313,7 @@ remote が candidate commit を branch または tag のどちらかに保持す
 
 mock / stub、`monkeypatch`、fake subprocess runner、network service、実 `origin` を使わない。
 `tmp_path` に実 Git repository、local bare remote、最小の実 Cargo package を作り、実 `git` / `cargo` process で検証する。
+検証 command と preflight が `canary.py`、`tests/test_canary.py`、`pyproject.toml`、`uv.lock`、`.gitignore` を必要とするため、`tmp_path` の repository にはこれらも複製して commit する。
 remote hook も local bare repository の実 `pre-receive` hook として実行し、subprocess の戻り値を差し替えない。
 CLI を起動する end-to-end test には `release_orchestration` marker を付ける。
 candidate worktree 内の validation は同じ CLI を再帰的に起動しないよう、この marker 以外の parser、version、candidate metadata test だけを実行する。
@@ -356,23 +358,25 @@ pytest は test ごとの timeout を最大 10 秒にし、parameterized test �
 Python 3.12、3.13、3.14 を対象とする。
 `shiguredo-python` に従い、uv で dependency と lockfile を管理し、`from __future__ import annotations`、`__all__`、module 変数・属性を含む型、`Any` 不使用を満たす。
 
-`pyproject.toml` に `requires-python = ">=3.12,<3.15"`、ruff、ty、pytest、pytest-timeout、`release_orchestration` marker と各設定を追加し、`uv.lock` を commit する。
+`pyproject.toml` に `requires-python = ">=3.12,<3.15"`、`[dependency-groups]` の `dev` に ruff、ty、pytest、pytest-timeout を追加し、`[tool.ruff]`、`[tool.ty]`、`[tool.pytest.ini_options]` に `release_orchestration` marker と各設定を追加し、`uv.lock` を commit する。
+`shiguredo-python` の参考設定は ruff / ty を pre-commit フックが用意する前提だが、本 issue は candidate commit の検証を `uv run --frozen` で固定するため、ruff / ty も `dev` に含めて `uv.lock` で固定し、`prek.toml` のローカルフックも同じ `uv run --frozen` を使う。
 tool dependency は実装時の最新 minor 系に下限を置き、次 minor 未満の上限と用途 comment を付ける。
 `prek.toml` から `uv run --frozen` で ruff format / check、ty、`release_orchestration` marker を除外した pytest を実行する。
-`.github/workflows/ci.yml` に Python 3.12 / 3.13 / 3.14 matrix の独立 job を追加し、次の SHA 固定 action を使用する。
+Python の実行で `.venv`、`__pycache__`、`.pytest_cache`、`.ruff_cache` が生成される。`uv` は `.venv` 内に `.gitignore` を作るが、`__pycache__` は作らないため、preflight の clean 判定と candidate validation の `cargo package` / `cargo publish --dry-run` の dirty 判定が失敗しないよう、`.gitignore` にこれらを追加する。
+`.github/workflows/ci.yml` に Python 3.12 / 3.13 / 3.14 matrix の独立 job を追加し、次の SHA 固定 action を使用する。runner は `ubuntu-24.04` とする。`ubuntu-slim` には Rust toolchain が無く、`release_orchestration` marker を含む全 test が実 `cargo` を起動するためである。既存の `ci.yml` は prek を経由せず command を直接実行しているため、この job も Python のフックと同じ command を `uv run --frozen` で実行する。
 
 - `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1`
 - `actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0`
 - `astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0`
 
-CI と local で次が成功する。
+CI では `uv run --frozen pytest tests/test_canary.py` で marker を含む全 test を実行する。local では prek hook と candidate validation と同じく `-m "not release_orchestration"` を付ける。CI と local で次が成功する。
 
 ```console
 uv sync --frozen
 uv run --frozen ruff format --check canary.py tests/test_canary.py
 uv run --frozen ruff check canary.py tests/test_canary.py
 uv run --frozen ty check canary.py tests/test_canary.py
-uv run --frozen pytest tests/test_canary.py
+uv run --frozen pytest tests/test_canary.py -m "not release_orchestration"
 ```
 
 ## 変更対象
@@ -382,6 +386,7 @@ uv run --frozen pytest tests/test_canary.py
 - `pyproject.toml`
 - `uv.lock`
 - `prek.toml`
+- `.gitignore`
 - `.github/workflows/ci.yml`
 - `CHANGES.md`
 
@@ -396,6 +401,7 @@ uv run --frozen pytest tests/test_canary.py
 - candidate commit の diff が `Cargo.toml` / `Cargo.lock` の root package version だけである
 - Python / Rust / package の全 validation が同じ candidate commit に対して成功する
 - validation failure、cancel、dry-run では primary HEAD、index、worktree、永続 local refs、remote refs が変化しない
+- `.gitignore` に `.venv`、`__pycache__`、`.pytest_cache`、`.ruff_cache` を追加し、preflight の clean 判定と candidate validation の `cargo package` / `cargo publish --dry-run` が Python の生成物で失敗しない
 - SIGINT / SIGTERM では subprocess の process group を停止・回収し、処理 phase に応じて Fresh / Prepared / Published / Conflict / RemoteUnknown の再開可能な状態へ収束する
 - actual run は `refs/canary/<version>` と同じ commit を指す lightweight tag を作る
 - branch と tag を完全な refspec の 1 回の `git push --atomic origin ...` で公開する
@@ -405,12 +411,12 @@ uv run --frozen pytest tests/test_canary.py
 - 同じ `--version` の再実行は candidate commit を再利用し、version を増やさない
 - `--abort` は remote 未公開の script 所有 local refs だけを削除する
 - mock / stub なしの temporary repository / bare remote test が全状態と atomicity を検証する
-- Python 3.12 / 3.13 / 3.14 の CI が成功する
+- Python 3.12 / 3.13 / 3.14 の CI が `ubuntu-24.04` で成功し、e2e test が実 `cargo` を起動できる
 - `uv sync --frozen` が成功する
 - `uv run --frozen ruff format --check canary.py tests/test_canary.py` が成功する
 - `uv run --frozen ruff check canary.py tests/test_canary.py` が成功する
 - `uv run --frozen ty check canary.py tests/test_canary.py` が成功する
-- `uv run --frozen pytest tests/test_canary.py` が成功する
+- `uv run --frozen pytest tests/test_canary.py -m "not release_orchestration"` が local で成功し、CI では `uv run --frozen pytest tests/test_canary.py` で全 test が成功する
 - `cargo fmt --all --check` が成功する
 - `cargo clippy --workspace --all-targets -- -D warnings` が成功する
 - `cargo test --workspace` が成功する
