@@ -3,11 +3,11 @@
 - Created: 2026-08-27
 - Completed: {YYYY-MM-DD}
 - Branch: feature/add-share-passthrough-video-source
-- Polished: {YYYY-MM-DD}
+- Polished: 2026-12-01
 
 ## 目的
 
-MP4 パススルーで、同じ `Mp4VideoCapturer::video_source()` を複数の PeerConnection の映像トラックに渡せるようにするかを検討し、方針を確定する。
+MP4 パススルーで、1 つの再生を複数の PeerConnection の映像トラックへ供給できるようにするかを検討し、方針を確定する。同じ `Mp4VideoCapturer::video_source()` を複数のトラックへ渡す形に限らず、capturer から接続ごとにソースを取る形も候補に含める。
 
 これは libwebrtc では普通の使い方（1 つの `VideoTrackSource` を複数 sink へ fan-out する）である。現状の SDK では debug ビルドで abort し、release でも非対応とドキュメントされている。abort の直接原因は `mp4.rs` の局所バグではなく、次の組み合わせである。
 
@@ -53,7 +53,7 @@ release ではこの assertion は無い。`VideoFrameBuffer::as_native_ref` の
 
 ### abort の発生箇所
 
-SDK が固定する `shiguredo_webrtc` は `~0.152.1-canary.0` である。`VideoFrameBufferHandlerState` はバッファ 1 個につき `callback_thread` を持ち、C callback（`type` / `width` / `height` / `ToI420` / `CropAndScale`）から `assert_video_frame_buffer_handler_thread` を呼ぶ。検査は `#[cfg(debug_assertions)]` 付きである。
+SDK が固定する `shiguredo_webrtc` は `~0.156.1-canary.1` である (`Cargo.toml` と `Cargo.lock` で確認した)。`VideoFrameBufferHandlerState` はバッファ 1 個につき `callback_thread` を持ち、C callback（`type` / `width` / `height` / `ToI420` / `CropAndScale`）から `assert_video_frame_buffer_handler_thread` を呼ぶ。検査は `#[cfg(debug_assertions)]` 付きである。
 
 `VideoFrameBufferHandler` は `Send` であり `Sync` ではない。`to_i420` と `crop_and_scale` は `&mut self` である。C callback は `user_data` を `&mut` で取る。任意の Rust handler の並行呼び出しを安全とみなせないため、最初に触れたスレッドへ固定している。libwebrtc 本体の assert ではない。
 
@@ -91,7 +91,7 @@ I420 に変換して出す経路は本 issue の対象外である。
 | 要求 | 再生時計 | フレーム | wants | 現状 |
 |---|---|---|---|---|
 | 同じファイルを独立に送る | capturer ごと | 別バッファ | 接続ごと | issue 0150。reader 共有 + capturer 分離 |
-| 1 つの再生を複数接続へ載せる | 1 つ | 同じバッファを fan-out | ソースで集約 | 未対応。本 issue の主題 |
+| 1 つの再生を複数接続へ載せる | 1 つ | 同じフレームを fan-out | ソースで集約 | 未対応。本 issue の主題 |
 
 zakuro-rs の `--vcs N` × `--input-mp4` は、前者（独立した仮想クライアント）に近い。issue 0150 は汎用 SDK に負荷試験専用 API を置かないと決めた。後者は Web の `MediaStreamTrack` を複数 `RTCPeerConnection` に addTrack する形に近い。
 
@@ -121,9 +121,9 @@ issue 0150 は panic 回避のためにこの検査を緩めないと明示し�
 
 ### 候補 B: SDK 側でソースを fork する（feeder 1 本、バッファは接続ごと）
 
-1 つの `Mp4VideoCapturer` が N 個の `AdaptedVideoTrackSource` を持ち、同じサンプルから **別の** `VideoFrameBuffer` を作って各 `on_frame` する。webrtc-rs の検査はバッファ 1 個ごとなので、実体を分ければ abort しない。
+1 つの `Mp4VideoCapturer` が N 個の `AdaptedVideoTrackSource` を持ち、同じサンプルから **別の** `VideoFrameBuffer` を作って各 `on_frame` する。`shiguredo_webrtc` の検査はバッファ 1 個ごとなので、実体を分ければ abort しない。
 
-- webrtc-rs を変えずに「1 再生を N encoder へ」が実現できる
+- `shiguredo_webrtc` を変えずに「1 再生を N encoder へ」が実現できる
 - サンプルバイトを接続数だけコピーする（`Arc<[u8]>` にしても handler / `VideoFrameBuffer` は別インスタンスが要る）
 - 公開 API をどうするかが問題になる。`video_source()` の clone は今も参照カウント共有なので、呼ぶたびに別ソースを返すよう変えると既存の意味が壊れる
 - 明示 API（接続ごとにソースを取る）は、issue 0150 が `fork_video_source` として不採用にした形に近い。不採用理由は、開始時刻のずれやファイルが複数ある普通の使い方が例外になる、汎用 SDK としては持たない、であった
@@ -139,7 +139,7 @@ issue 0150 は panic 回避のためにこの検査を緩めないと明示し�
 - issue 0077 が `Mp4EncodedSample` を内部化した「native バッファで 3 部品を繋ぐ」設計と逆行する
 - パススルー専用の副作用が大きく、libcamera native の共有には効かない
 
-encoded を `FrameTransformer` で注入する案は、現行の transformer が受信トラック向けであり、capturer → encoder の代替にはなっていない。
+encoded を `FrameTransformer` で注入する案は、現行の transformer が送信側ではエンコーダーとパケタイザーの間のエンコード済みフレームを加工するものであり、capturer → encoder の代替にはなっていない。
 
 ### 候補 D: 共有しないと決めて、理由をドキュメントに残す
 
@@ -164,12 +164,12 @@ encoded を `FrameTransformer` で注入する案は、現行の transformer が
 - 候補 A / B / C / D（またはその組み合わせ）から採用方針が 1 つに決まっている
 - 採用が A を含む場合、`shiguredo_webrtc` 側の対応 issue が切られているか、本 issue にそのリポジトリでの変更範囲が書かれている
 - 採用が「共有できるようにする」（A / B / C）の場合:
-  - 同じ `Mp4VideoCapturer::video_source()` を複数 PeerConnection の映像 encoder に渡しても、debug ビルドで `video_frame_buffer callback called from multiple threads` が起きない
-  - release でも同一 native バッファへの同時アクセスが safety コメントと矛盾しない
+  - 1 つの再生から複数 PeerConnection の映像 encoder へフレームを供給しても、debug ビルドで `video_frame_buffer callback called from multiple threads` が起きない。同じ `video_source()` を共有する形 (A / C) でも、capturer から接続ごとにソースを取る形 (B) でもよい
+  - release でも同一 native バッファへの同時アクセスが safety コメントと矛盾しない。B のようにバッファ実体を分ける場合は、そもそも共有が起きないことを確認する
   - 既存の 1 対 1 と、reader 共有 + capturer 分離が壊れない
   - I420 を出す capturer のソース共有が壊れない
-  - `docs/INPUT_MP4.md` と `Mp4VideoCapturer::video_source` の rustdoc から「共有してはならない」が外れ、新しい使い方が書かれている
-  - 実 MP4 fixture で、1 つの `video_source()` から複数トラックがフレームを供給できる回帰がある
+  - `docs/INPUT_MP4.md`、`Mp4VideoCapturer::video_source` の rustdoc、`skills/sora-rust-sdk/SKILL.md` の記述が採用方針に一致する。同じ `video_source()` の共有を可能にした場合は「共有してはならない」を外し、B のように接続ごとにソースを取る場合はその手順を書く
+  - 実 MP4 fixture で、1 つの capturer から複数の PeerConnection へフレームを供給できる回帰がある（同じ `video_source()` の共有でも、capturer ごとのソースでもよい）
 - 採用が D の場合:
   - `docs/INPUT_MP4.md` に、abort だけでなくパススルーでソース共有しない意味上の理由が書かれている
   - 実装コードは変えない
@@ -185,7 +185,7 @@ encoded を `FrameTransformer` で注入する案は、現行の transformer が
 - `src/video_codecs/mp4.rs`（`Mp4VideoCapturer` / `Mp4PassthroughEncoder` / `Mp4EncodedSample`）
 - `docs/INPUT_MP4.md`
 - `Mp4VideoCapturer::video_source` / `Mp4SampleReader` の rustdoc
-- `skills/sora-rust-sdk/SKILL.md`（共有手順を書いてある場合）
+- `skills/sora-rust-sdk/SKILL.md`（MP4 パススルーの共有手順と制約を書いてある）
 - `CHANGES.md`（実装する場合）
 - `shiguredo_webrtc` の `VideoFrameBufferHandler` / `VideoFrameBufferHandlerState` / `as_native_ref`（候補 A）
 - `src/libcamera.rs`（native 共有まで範囲に含める場合。含めないなら別 issue）
@@ -194,4 +194,6 @@ encoded を `FrameTransformer` で注入する案は、現行の transformer が
 
 - issue 0150: `Mp4SampleReader` の共有。`video_source()` の複数 encoder への配給は非対応のままにし、本 issue へ先送りした
 - issue 0077: `Mp4EncodedSample` を公開 API から外し、native `VideoFrameBuffer` 経由の内部受け渡しに固定した
-- `shiguredo_webrtc` 0.152.1-canary.0 の `VideoFrameBufferHandlerState::callback_thread`
+- `shiguredo_webrtc` 0.156.1-canary.1 の `VideoFrameBufferHandlerState::callback_thread`
+- issue 0157: MP4 パススルーのキーフレーム要求への対応を検討中。共有すると要求への対応方針が全接続に効く
+- issue 0158: MP4 パススルーの rate-control 契約を調査中。`adapt_frame` と frame drop の扱いが共有の可否に影響する
