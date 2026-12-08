@@ -1238,9 +1238,9 @@ dependencies = [
 
 [[package]]
 name = "shiguredo_webrtc"
-version = "0.160.0-canary.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d729eda8ba44471a44e098a6f5a0d27e7373006172e1329f06812a15cd4ce9f8"
+checksum = "7d1e4d3852a585d16f5ea907826f6c52c94ab806c7373ac21e670041c913167e"
 dependencies = [
  "bindgen 0.73.2",
  "nojson",
