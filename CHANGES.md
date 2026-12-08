@@ -19,7 +19,14 @@
   - @melpon
 - [UPDATE] shiguredo_libcamera を 2026.1.0 から 2026.2.0-canary.0 にアップデートする
   - @melpon
-- [UPDATE] shiguredo_webrtc を 0.155.0 から 0.156.1-canary.1 にアップデートする
+- [UPDATE] shiguredo_webrtc を 0.155.0 から 0.160.0-canary.0 にアップデートする
+  - libwebrtc のリリースビルドではログ出力が既定で無効になるため、SDK のログを出力するには `shiguredo_webrtc::log::LoggingConfig::set_debug_severity` でしきい値を設定する
+  - @melpon
+
+### misc
+
+- [UPDATE] Rust toolchain と MSRV を 1.95 に上げる
+  - rust-toolchain.toml の channel と CI の toolchain を 1.95 に、Cargo.toml の rust-version を 1.95 にする
   - @melpon
 
 ## 2026.3.0

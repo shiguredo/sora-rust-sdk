@@ -14,7 +14,7 @@ shiguredo_video_device = { version = "2026.3", optional = true }
 shiguredo_webrtc.workspace = true
 sora_sdk.workspace = true
 
-# MSRV (1.93) の TOML パーサはインラインテーブル内の改行を扱えないためテーブル形式で記述する
+# MSRV (1.95) の TOML パーサはインラインテーブル内の改行を扱えないためテーブル形式で記述する
 [dependencies.tokio]
 workspace = true
 features = [

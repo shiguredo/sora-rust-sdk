@@ -25,7 +25,7 @@ WebRTC SFU Sora のクライアントを Rust で実装するための SDK。シ
 - crate 名: `sora_sdk`
 - バージョン: 2026.1.0
 - Rust Edition: 2024
-- 最小 Rust バージョン: 1.93
+- 最小 Rust バージョン: 1.95
 - ライセンス: Apache-2.0
 - 対応 Sora: 2025.2.0 以降
 - 対応プラットフォーム: Ubuntu 22.04 / 24.04 / 26.04 (x86_64, arm64), macOS 15 / 26 (arm64), Windows 11 / Server 2025 (x86_64), Raspberry Pi (Linux, arm64)
@@ -664,7 +664,7 @@ if let Some(url) = handle.selected_signaling_url().await? {
   接続確立前の失敗は Sora サーバーの接続タイムアウトが WebSocket のクローズとして通知するため、SDK 側では終了しない。
 - **MP4 入力は映像専用**: 音声トラックは無視する。
   B フレームなどの非ゼロ composition time offset を含む映像は受理しない。
-- **ロギングは `shiguredo_webrtc` の `rtc_log_*` マクロ**: SDK 内のログは libwebrtc 側 (`rtc_log_verbose!` / `rtc_log_info!` / `rtc_log_warning!` / `rtc_log_error!`) に流れる。`log` / `tracing` クレートには依存していない。
+- **ロギングは `shiguredo_webrtc` の `rtc_log_*` マクロ**: SDK 内のログは libwebrtc 側 (`rtc_log_verbose!` / `rtc_log_info!` / `rtc_log_warning!` / `rtc_log_error!`) に流れる。`log` / `tracing` クレートには依存していない。libwebrtc のリリースビルドではログ出力が既定で無効なため、`shiguredo_webrtc::log::LoggingConfig::set_debug_severity` でしきい値を設定しない限りログは出力されない。
 - **デフォルトの ADM は Dummy**: マイク入力が必要な場合は `AdmConfig::UseBuiltIn` か `UseExternal` を明示する。
 - **`SoraConnectionContext` のスレッドは差し替え可能**: 既定では `SoraConnectionContext` が network thread と signaling thread を生成して start する。`SoraConnectionContextConfig::network_thread` / `signaling_thread` に `Some(Thread)` を指定すると、利用者が作ったスレッドを `SoraConnectionContext` が使う。この場合 `SoraConnectionContext` は start を呼ばないため、**渡す前に start 済みにしておくこと**。start 済みのスレッドに再度 start を呼ぶと libwebrtc の `RTC_DCHECK(!IsRunning())` に違反するため、`SoraConnectionContext` 側では呼べない。
 - **外部 ADM は network thread を揃える**: `shiguredo_webrtc::AudioDeviceModule` は生成時に、メソッドを実行するスレッドを指定する。`AdmConfig::UseExternal` を利用する場合は、その ADM の構築時に渡したスレッドを `SoraConnectionContextConfig::network_thread` に渡さなければならない。順序は次のとおり。

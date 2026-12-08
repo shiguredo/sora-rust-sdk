@@ -460,7 +460,7 @@ GitHub Releases には Ubuntu 24.04 / 26.04 向けの Linux バイナリ (x86_64
 
 ### 前提条件
 
-- Rust 1.93 以上
+- Rust 1.95 以上
 - libclang (bindgen 用)
 - Python 3 (WebRTC ビルド用)
 
