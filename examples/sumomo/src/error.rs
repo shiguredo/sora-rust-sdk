@@ -7,7 +7,7 @@ pub(crate) enum AppError {
     #[cfg(feature = "media-device")]
     Audio(shiguredo_audio_device::Error),
     #[cfg(feature = "raw-player")]
-    RawPlayer(raw_player::Error),
+    RawPlayer(raw_player::error::Error),
     Io(std::io::Error),
     Pem(rustls_pki_types::pem::Error),
     /// ANSI レンダラーの描画処理が失敗した。
@@ -76,8 +76,8 @@ impl From<rustls_pki_types::pem::Error> for AppError {
 }
 
 #[cfg(feature = "raw-player")]
-impl From<raw_player::Error> for AppError {
-    fn from(err: raw_player::Error) -> Self {
+impl From<raw_player::error::Error> for AppError {
+    fn from(err: raw_player::error::Error) -> Self {
         AppError::RawPlayer(err)
     }
 }

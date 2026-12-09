@@ -17,10 +17,22 @@
   - `Some` を指定する場合は start 済みのスレッドを渡す。 `SoraConnectionContext` は start を呼ばない
   - `AdmConfig::UseExternal` の ADM は、その構築時に渡したスレッドを `network_thread` に渡す。一致しない場合は panic する
   - @melpon
+- [ADD] AMF の VP9 デコーダーに対応する
+  - `AmfVideoCodecCapability` が VP9 のデコードに対応する
+  - @melpon
 - [UPDATE] shiguredo_libcamera を 2026.1.0 から 2026.2.0 にアップデートする
   - @melpon
 - [UPDATE] shiguredo_webrtc を 0.155.0 から 0.160.0 にアップデートする
   - libwebrtc のリリースビルドではログ出力が既定で無効になるため、SDK のログを出力するには `shiguredo_webrtc::log::LoggingConfig::set_debug_severity` でしきい値を設定する
+  - @melpon
+- [UPDATE] shiguredo_amf を 2026.3.0 から 2026.4.0 にアップデートする
+  - @melpon
+- [UPDATE] shiguredo_nvcodec を 2026.2.0 から 2026.3.0 にアップデートする
+  - @melpon
+- [UPDATE] shiguredo_vpl を 2026.4.0 から 2026.5.0 にアップデートする
+  - @melpon
+- [FIX] sumomo が映像を受信した後に segfault するのを修正する
+  - 受信した `VideoTrack` より先に `SoraConnectionContext` を破棄していたため、track の破棄時に signaling thread へ到達できず segfault していた
   - @melpon
 
 ### misc

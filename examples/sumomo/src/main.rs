@@ -590,14 +590,16 @@ fn handle_on_remove_track_event(
 ///
 /// connection を構築し、`run()` を別タスクとして開始する。
 ///
-/// capturer は run タスク内で保持され、run 完了時に drop される。
-/// disconnect に使う [SoraConnectionHandle] と、run の完了を待つ `JoinHandle` を返す。
+/// 音声キャプチャは run タスク内で開始し、run 完了まで保持する。
+/// disconnect に使う [SoraConnectionHandle]、run の完了を待つ `JoinHandle`、
+/// 受信 track より長く生かすための [SoraConnectionContext] を返す。
 fn build_and_run_connection(
     args: &Args,
     event_tx: mpsc::UnboundedSender<AppEvent>,
 ) -> Result<(
     SoraConnectionHandle,
-    tokio::task::JoinHandle<sora_sdk::Result<sora_sdk::DisconnectReason>>,
+    tokio::task::JoinHandle<Result<sora_sdk::DisconnectReason>>,
+    Arc<SoraConnectionContext>,
 )> {
     // 送信ロールかつ音声が有効で、--audio-input-device が指定された場合は SumomoAdm を使用する。
     // 外部 ADM は SoraConnectionContext の network thread 上でメソッドを実行する必要があるため、
@@ -652,10 +654,7 @@ fn build_and_run_connection(
                 .as_ref()
                 .expect("BUG: external_adm must not be None")
                 .state();
-            let mut capturer = AudioDeviceCapturer::new(Some(device_id.clone()), state)?;
-            capturer.start()?;
-            rtc_log_info!("Started audio input device: {}", device_id);
-            Some(capturer)
+            Some(AudioDeviceCapturer::new(Some(device_id.clone()), state)?)
         } else {
             None
         }
@@ -668,13 +667,25 @@ fn build_and_run_connection(
 
     let (connection, handle) = builder.build()?;
     let run_handle = tokio::spawn(async move {
-        // capturer は run タスク内で保持し、run 完了時に drop する。
+        // AudioCaptureSession は AudioCapture を可変借用するため、
+        // 両方をこのタスクのスコープで保持し、run 完了時に drop する。
         #[cfg(feature = "media-device")]
-        let _audio_capturer = audio_capturer;
+        let mut audio_capturer = audio_capturer;
+        #[cfg(feature = "media-device")]
+        let _audio_session = match audio_capturer.as_mut() {
+            Some(capturer) => {
+                let session = capturer.start()?;
+                if let Some(device_id) = &session.config().device_id {
+                    rtc_log_info!("Started audio input device: {}", device_id);
+                }
+                Some(session)
+            }
+            None => None,
+        };
         let _video_capturer = video_capturer;
-        connection.run().await
+        connection.run().await.map_err(AppError::Sora)
     });
-    Ok((handle, run_handle))
+    Ok((handle, run_handle, context))
 }
 
 /// connection を終了する。
@@ -685,19 +696,19 @@ fn build_and_run_connection(
 /// command が処理されて deadlock しない。
 async fn shutdown_connection(
     handle: SoraConnectionHandle,
-    run_handle: tokio::task::JoinHandle<sora_sdk::Result<sora_sdk::DisconnectReason>>,
+    run_handle: tokio::task::JoinHandle<Result<sora_sdk::DisconnectReason>>,
     deadline: tokio::time::Instant,
 ) -> Result<()> {
     if run_handle.is_finished() {
         let result = run_handle.await.map_err(|_| AppError::WorkerPanic)?;
-        log_disconnect_reason(result.map_err(AppError::Sora)?);
+        log_disconnect_reason(result?);
         return Ok(());
     }
 
     tokio::time::timeout_at(deadline, async {
         handle.disconnect().await?;
         let result = run_handle.await.map_err(|_| AppError::WorkerPanic)?;
-        log_disconnect_reason(result.map_err(AppError::Sora)?);
+        log_disconnect_reason(result?);
         Ok(())
     })
     .await
@@ -736,6 +747,11 @@ async fn main() -> Result<()> {
 
     validate_args(&args)?;
 
+    // オーディオライブラリを利用するスレッドは、処理の先頭で初期化する。
+    // 返したガードは、このスレッドでのオーディオライブラリの利用が終わるまで保持する。
+    #[cfg(feature = "media-device")]
+    let _audio_thread_guard = shiguredo_audio_device::initialize_thread()?;
+
     #[cfg(feature = "media-device")]
     if args.list_devices {
         return list_devices();
@@ -754,7 +770,8 @@ async fn main() -> Result<()> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AppEvent>();
     let (frame_tx, mut frame_rx) = mpsc::channel::<I420Frame>(2);
 
-    let (handle, mut run_handle) = build_and_run_connection(&args, event_tx.clone())?;
+    // context は受信 track の破棄より後に drop する必要があるため、main のスコープで保持する
+    let (handle, mut run_handle, context) = build_and_run_connection(&args, event_tx.clone())?;
     let mut tracks: HashMap<String, TrackEntry> = HashMap::new();
 
     // duration が指定されている場合はタイマーを設定
@@ -839,6 +856,10 @@ async fn main() -> Result<()> {
     for entry in tracks.values_mut() {
         entry.video_track.remove_sink(&entry.sink);
     }
+
+    // SoraConnectionContext を破棄する前に VideoTrack を破棄しておく必要がある
+    drop(tracks);
+    drop(context);
 
     // 最初に観測した renderer error を primary として返す。
     match renderer_error {

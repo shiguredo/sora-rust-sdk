@@ -6,16 +6,15 @@ use std::time::Duration;
 use e2e_tests::{
     FakeVideoCapturer, FakeVideoCapturerConfig, SoraTestConnection,
     build_metadata_with_access_token, build_sender_tracks, generate_channel_id, load_env,
-    secret_key, signaling_urls,
-    stats::{WebRtcStat, WebRtcStatsReport},
-    verify_video_codec_mime_type, verify_video_stats_field_positive,
+    secret_key, signaling_urls, verify_video_codec_mime_type, verify_video_implementation_contains,
+    verify_video_stats_field_positive,
 };
 use serial_test::serial;
 #[cfg(feature = "libcamera")]
 use sora_sdk::LibcameraVideoCapturer;
 use sora_sdk::{
-    Role, SoraConnectionContext, SoraConnectionContextConfig, V4l2VideoCodecCapability, Video,
-    VideoCodecCapability, VideoCodecPreference,
+    CodecDirection, Role, SoraConnectionContext, SoraConnectionContextConfig,
+    V4l2VideoCodecCapability, Video, VideoCodecCapability, VideoCodecPreference,
 };
 
 fn test_channel_id(suffix: &str) -> String {
@@ -34,32 +33,6 @@ fn create_v4l2_context() -> sora_sdk::Result<Arc<SoraConnectionContext>> {
     config.video_codec_capabilities.push(capability);
 
     SoraConnectionContext::new_with_config(config)
-}
-
-fn verify_video_encoder_implementation_contains(
-    stats_json: &sora_sdk::JsonString,
-    stat_type: &str,
-    expected_substring: &str,
-) -> bool {
-    if stat_type != "outbound-rtp" {
-        return false;
-    }
-
-    let report = match WebRtcStatsReport::parse(stats_json) {
-        Ok(report) => report,
-        Err(_) => return false,
-    };
-
-    report.stats.iter().any(|stat| {
-        let WebRtcStat::OutboundRtp(outbound) = stat else {
-            return false;
-        };
-        outbound.sent.rtp_stream.kind == "video"
-            && outbound
-                .encoder_implementation
-                .as_deref()
-                .is_some_and(|implementation| implementation.contains(expected_substring))
-    })
 }
 
 #[tokio::test]
@@ -128,6 +101,7 @@ async fn test_v4l2_sendonly_recvonly() {
             |stats| {
                 verify_video_stats_field_positive(stats, "outbound-rtp", "packetsSent")
                     && verify_video_codec_mime_type(stats, "outbound-rtp", expected_mime_type)
+                    && verify_video_implementation_contains(stats, CodecDirection::Encoder, "V4L2")
             },
             Duration::from_secs(15),
         )
@@ -139,6 +113,7 @@ async fn test_v4l2_sendonly_recvonly() {
                 verify_video_stats_field_positive(stats, "inbound-rtp", "packetsReceived")
                     && verify_video_stats_field_positive(stats, "inbound-rtp", "framesDecoded")
                     && verify_video_codec_mime_type(stats, "inbound-rtp", expected_mime_type)
+                    && verify_video_implementation_contains(stats, CodecDirection::Decoder, "V4L2")
             },
             Duration::from_secs(15),
         )
@@ -235,7 +210,7 @@ async fn test_v4l2_libcamera_native_sendonly_recvonly() {
             |stats| {
                 verify_video_stats_field_positive(stats, "outbound-rtp", "packetsSent")
                     && verify_video_codec_mime_type(stats, "outbound-rtp", expected_mime_type)
-                    && verify_video_encoder_implementation_contains(stats, "outbound-rtp", "V4L2")
+                    && verify_video_implementation_contains(stats, CodecDirection::Encoder, "V4L2")
             },
             Duration::from_secs(15),
         )
@@ -247,6 +222,7 @@ async fn test_v4l2_libcamera_native_sendonly_recvonly() {
                 verify_video_stats_field_positive(stats, "inbound-rtp", "packetsReceived")
                     && verify_video_stats_field_positive(stats, "inbound-rtp", "framesDecoded")
                     && verify_video_codec_mime_type(stats, "inbound-rtp", expected_mime_type)
+                    && verify_video_implementation_contains(stats, CodecDirection::Decoder, "V4L2")
             },
             Duration::from_secs(15),
         )
@@ -334,6 +310,8 @@ async fn test_v4l2_sendrecv() {
                     && verify_video_stats_field_positive(stats, "inbound-rtp", "framesDecoded")
                     && verify_video_codec_mime_type(stats, "outbound-rtp", expected_mime_type)
                     && verify_video_codec_mime_type(stats, "inbound-rtp", expected_mime_type)
+                    && verify_video_implementation_contains(stats, CodecDirection::Encoder, "V4L2")
+                    && verify_video_implementation_contains(stats, CodecDirection::Decoder, "V4L2")
             },
             Duration::from_secs(15),
         )
@@ -347,6 +325,8 @@ async fn test_v4l2_sendrecv() {
                     && verify_video_stats_field_positive(stats, "inbound-rtp", "framesDecoded")
                     && verify_video_codec_mime_type(stats, "outbound-rtp", expected_mime_type)
                     && verify_video_codec_mime_type(stats, "inbound-rtp", expected_mime_type)
+                    && verify_video_implementation_contains(stats, CodecDirection::Encoder, "V4L2")
+                    && verify_video_implementation_contains(stats, CodecDirection::Decoder, "V4L2")
             },
             Duration::from_secs(15),
         )

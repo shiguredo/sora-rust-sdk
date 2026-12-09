@@ -3,8 +3,9 @@
 //! `#[cfg(feature = "amf")]` でのみコンパイルされる。
 use std::sync::{Arc, Mutex};
 
+use shiguredo_amf::amf::Context;
 use shiguredo_amf::{
-    Av1EncoderConfig, CodecConfig, DecodedFrame, Decoder, DecoderCodec, DecoderConfig,
+    AmfLibrary, Av1EncoderConfig, CodecConfig, DecodedFrame, Decoder, DecoderCodec, DecoderConfig,
     EncodeOptions, EncodedFrame, Encoder, EncoderConfig, FnDecodeHandler, FnEncodeHandler,
     FrameFormat, H264EncoderConfig, HevcEncoderConfig, PictureType, RateControlMode,
     ReconfigureParams, VideoCodecType as AmfCodecType, frame_type, supported_codecs,
@@ -30,31 +31,32 @@ use crate::video_codec::{
 use crate::video_codec_capability::{VideoCodecCapability, VideoCodecImplementation};
 use crate::video_codecs::helpers;
 
-fn collect_supported_formats() -> (Vec<SdpVideoFormat>, Vec<SdpVideoFormat>) {
+fn collect_supported_formats() -> Result<(Vec<SdpVideoFormat>, Vec<SdpVideoFormat>)> {
     let mut encoder_supported_formats = Vec::new();
     let mut decoder_supported_formats = Vec::new();
-    for info in supported_codecs() {
+    for info in supported_codecs()? {
         let codec_type = match info.codec {
             AmfCodecType::H264 => VideoCodecType::H264,
             AmfCodecType::Hevc => VideoCodecType::H265,
             AmfCodecType::Av1 => VideoCodecType::Av1,
+            AmfCodecType::Vp9 => VideoCodecType::Vp9,
         };
-        if info.encoding.supported {
+        if info.encoding.is_some() {
             encoder_supported_formats.extend(helpers::supported_formats_for_codec(codec_type));
         }
-        if info.decoding.supported {
+        if info.decoding.is_some() {
             decoder_supported_formats.extend(helpers::supported_formats_for_codec(codec_type));
         }
     }
-    (encoder_supported_formats, decoder_supported_formats)
+    Ok((encoder_supported_formats, decoder_supported_formats))
 }
 
 // コーデック種別から AMF 固有のエンコーダー設定を返す。
 fn encoder_codec_config(codec_type: VideoCodecType) -> Option<CodecConfig> {
     match codec_type {
-        VideoCodecType::H264 => Some(CodecConfig::H264(H264EncoderConfig { profile: None })),
-        VideoCodecType::H265 => Some(CodecConfig::Hevc(HevcEncoderConfig { profile: None })),
-        VideoCodecType::Av1 => Some(CodecConfig::Av1(Av1EncoderConfig { profile: None })),
+        VideoCodecType::H264 => Some(CodecConfig::H264(H264EncoderConfig::default())),
+        VideoCodecType::H265 => Some(CodecConfig::Hevc(HevcEncoderConfig::default())),
+        VideoCodecType::Av1 => Some(CodecConfig::Av1(Av1EncoderConfig::default())),
         _ => None,
     }
 }
@@ -65,6 +67,7 @@ fn decoder_codec(codec_type: VideoCodecType) -> Option<DecoderCodec> {
         VideoCodecType::H264 => Some(DecoderCodec::H264),
         VideoCodecType::H265 => Some(DecoderCodec::Hevc),
         VideoCodecType::Av1 => Some(DecoderCodec::Av1),
+        VideoCodecType::Vp9 => Some(DecoderCodec::Vp9),
         _ => None,
     }
 }
@@ -178,10 +181,11 @@ struct AmfVideoEncoder {
     target_bitrate_bps: u32,
     rebuild_needed: bool,
     reconfigure_needed: bool,
+    context: Context,
 }
 
 impl AmfVideoEncoder {
-    fn new(codec_type: VideoCodecType) -> Self {
+    fn new(codec_type: VideoCodecType, context: Context) -> Self {
         Self {
             encoder: None,
             callback_state: Arc::new(Mutex::new(EncoderCallbackState::default())),
@@ -192,6 +196,7 @@ impl AmfVideoEncoder {
             target_bitrate_bps: 500_000,
             rebuild_needed: false,
             reconfigure_needed: false,
+            context,
         }
     }
 
@@ -221,6 +226,7 @@ impl AmfVideoEncoder {
         let callback_state = Arc::clone(&self.callback_state);
         let callback_codec_type = self.codec_type;
         self.encoder = Some(Encoder::new(
+            self.context.clone(),
             config,
             FnEncodeHandler::new(move |result: Result<EncodedFrame<EncoderCallbackValue>>| {
                 handle_amf_encode_callback(&callback_state, result, callback_codec_type);
@@ -364,76 +370,81 @@ impl VideoEncoderHandler for AmfVideoEncoder {
             }
         };
 
-        let plane_y = match surface.get_plane_at(0) {
-            Ok(p) => p,
-            Err(err) => {
+        // Plane は Surface を借用する。
+        // encode に Surface を move で渡すため、Plane をブロックに閉じ込める。
+        {
+            let plane_y = match surface.get_plane_at(0) {
+                Ok(p) => p,
+                Err(err) => {
+                    rtc_log_error!(
+                        "AMF encoder get_plane_at(0) failed for {:?}: {}",
+                        self.codec_type,
+                        err
+                    );
+                    return VideoCodecStatus::Error;
+                }
+            };
+            let plane_uv = match surface.get_plane_at(1) {
+                Ok(p) => p,
+                Err(err) => {
+                    rtc_log_error!(
+                        "AMF encoder get_plane_at(1) failed for {:?}: {}",
+                        self.codec_type,
+                        err
+                    );
+                    return VideoCodecStatus::Error;
+                }
+            };
+
+            let y_stride = plane_y.get_hpitch();
+            let uv_stride = plane_uv.get_hpitch();
+            let surface_height = plane_y.get_height();
+            // ドライバが返す平面高さがフレーム高さと一致しない場合はエラーを返す。
+            // 奇数高さなどでドライバが平面高さをパディングする場合に
+            // assert で panic してプロセスを abort させないため。
+            if u32::try_from(surface_height).ok() != Some(frame_height) {
                 rtc_log_error!(
-                    "AMF encoder get_plane_at(0) failed for {:?}: {}",
+                    "AMF surface height mismatch for {:?}: surface={}, frame={}",
                     self.codec_type,
-                    err
+                    surface_height,
+                    frame_height
                 );
                 return VideoCodecStatus::Error;
             }
-        };
-        let plane_uv = match surface.get_plane_at(1) {
-            Ok(p) => p,
-            Err(err) => {
-                rtc_log_error!(
-                    "AMF encoder get_plane_at(1) failed for {:?}: {}",
-                    self.codec_type,
-                    err
-                );
+
+            let Some(y_size) = (y_stride as usize).checked_mul(surface_height as usize) else {
+                return VideoCodecStatus::ErrParameter;
+            };
+            let Some(uv_size) =
+                (uv_stride as usize).checked_mul((surface_height as usize).div_ceil(2))
+            else {
+                return VideoCodecStatus::ErrParameter;
+            };
+            let dst_y = {
+                let ptr = plane_y.get_native() as *mut u8;
+                unsafe { std::slice::from_raw_parts_mut(ptr, y_size) }
+            };
+            let dst_uv = {
+                let ptr = plane_uv.get_native() as *mut u8;
+                unsafe { std::slice::from_raw_parts_mut(ptr, uv_size) }
+            };
+
+            if !i420_to_nv12(
+                i420.y_data(),
+                i420.stride_y(),
+                i420.u_data(),
+                i420.stride_u(),
+                i420.v_data(),
+                i420.stride_v(),
+                dst_y,
+                y_stride,
+                dst_uv,
+                uv_stride,
+                frame_width_i32,
+                frame_height_i32,
+            ) {
                 return VideoCodecStatus::Error;
             }
-        };
-
-        let y_stride = plane_y.get_hpitch();
-        let uv_stride = plane_uv.get_hpitch();
-        let surface_height = plane_y.get_height();
-        // ドライバが返す平面高さがフレーム高さと一致しない場合はエラーを返す。
-        // 奇数高さなどでドライバが平面高さをパディングする場合に
-        // assert で panic してプロセスを abort させないため。
-        if u32::try_from(surface_height).ok() != Some(frame_height) {
-            rtc_log_error!(
-                "AMF surface height mismatch for {:?}: surface={}, frame={}",
-                self.codec_type,
-                surface_height,
-                frame_height
-            );
-            return VideoCodecStatus::Error;
-        }
-
-        let Some(y_size) = (y_stride as usize).checked_mul(surface_height as usize) else {
-            return VideoCodecStatus::ErrParameter;
-        };
-        let Some(uv_size) = (uv_stride as usize).checked_mul((surface_height as usize).div_ceil(2))
-        else {
-            return VideoCodecStatus::ErrParameter;
-        };
-        let dst_y = {
-            let ptr = plane_y.get_native() as *mut u8;
-            unsafe { std::slice::from_raw_parts_mut(ptr, y_size) }
-        };
-        let dst_uv = {
-            let ptr = plane_uv.get_native() as *mut u8;
-            unsafe { std::slice::from_raw_parts_mut(ptr, uv_size) }
-        };
-
-        if !i420_to_nv12(
-            i420.y_data(),
-            i420.stride_y(),
-            i420.u_data(),
-            i420.stride_u(),
-            i420.v_data(),
-            i420.stride_v(),
-            dst_y,
-            y_stride,
-            dst_uv,
-            uv_stride,
-            frame_width_i32,
-            frame_height_i32,
-        ) {
-            return VideoCodecStatus::Error;
         }
 
         let rtp_timestamp = frame.rtp_timestamp();
@@ -448,7 +459,7 @@ impl VideoEncoderHandler for AmfVideoEncoder {
         let Some(encoder) = self.encoder.as_mut() else {
             return VideoCodecStatus::Error;
         };
-        if let Err(err) = encoder.encode(surface, &options, callback_value) {
+        if let Err(err) = encoder.encode(surface, options, callback_value) {
             rtc_log_error!("AMF encode failed for {:?}: {}", self.codec_type, err);
             return VideoCodecStatus::Error;
         }
@@ -608,14 +619,16 @@ struct AmfVideoDecoder {
     callback_state: Arc<Mutex<DecoderCallbackState>>,
     decoder: Option<Decoder<FnDecodeHandler<DecoderCallbackValue, crate::Error>>>,
     codec_type: VideoCodecType,
+    context: Context,
 }
 
 impl AmfVideoDecoder {
-    fn new(codec_type: VideoCodecType) -> Self {
+    fn new(codec_type: VideoCodecType, context: Context) -> Self {
         Self {
             callback_state: Arc::new(Mutex::new(DecoderCallbackState::default())),
             decoder: None,
             codec_type,
+            context,
         }
     }
 
@@ -627,7 +640,8 @@ impl AmfVideoDecoder {
         };
         let callback_state = Arc::clone(&self.callback_state);
         self.decoder = Some(Decoder::new(
-            DecoderConfig { codec },
+            self.context.clone(),
+            DecoderConfig::new(codec),
             FnDecodeHandler::new(move |result: Result<DecodedFrame<DecoderCallbackValue>>| {
                 handle_amf_decode_callback(&callback_state, result);
             }),
@@ -756,6 +770,8 @@ pub struct AmfVideoCodecCapability {
     encoder_supported_formats: Vec<SdpVideoFormat>,
     decoder_supported_formats: Vec<SdpVideoFormat>,
     simulcast_capability_helper: SimulcastCapabilityHelper,
+    // エンコーダーとデコーダーで共有する AMF Context
+    context: Context,
 }
 
 impl AmfVideoCodecCapability {
@@ -763,28 +779,37 @@ impl AmfVideoCodecCapability {
     ///
     /// 利用可能なエンコーダー/デコーダーが存在しない場合はエラーを返す。
     pub fn new() -> Result<Self> {
-        let (encoder_supported_formats, decoder_supported_formats) = collect_supported_formats();
+        let (encoder_supported_formats, decoder_supported_formats) = collect_supported_formats()?;
         if encoder_supported_formats.is_empty() && decoder_supported_formats.is_empty() {
             return Err(crate::Error::InvalidVideoCodecCapability {
                 reason: "AMF does not support any encoder or decoder codec".to_string(),
             });
         }
-        Self::new_with_formats(encoder_supported_formats, decoder_supported_formats)
+        let context = AmfLibrary::instance().create_context()?;
+        Self::new_with_formats(
+            context,
+            encoder_supported_formats,
+            decoder_supported_formats,
+        )
     }
 
     fn new_with_formats(
+        context: Context,
         encoder_supported_formats: Vec<SdpVideoFormat>,
         decoder_supported_formats: Vec<SdpVideoFormat>,
     ) -> Result<Self> {
         let encoder_supported_formats_for_factory = encoder_supported_formats.clone();
+        let context_for_encoder_factory = context.clone();
 
         let simulcast_capability_helper = SimulcastCapabilityHelper::new_with_builder(
             move || encoder_supported_formats_for_factory.clone(),
             {
                 move |_env, format| {
                     let codec_type = codec_type_from_format(&format)?;
-                    let encoder =
-                        VideoEncoder::new_with_handler(Box::new(AmfVideoEncoder::new(codec_type)));
+                    let encoder = VideoEncoder::new_with_handler(Box::new(AmfVideoEncoder::new(
+                        codec_type,
+                        context_for_encoder_factory.clone(),
+                    )));
                     if codec_type == VideoCodecType::Av1 {
                         // AMF AV1 エンコーダーは 64x16 のアライメント制約があるため、アダプターを噛ませて対応する。
                         //
@@ -815,6 +840,7 @@ impl AmfVideoCodecCapability {
             encoder_supported_formats,
             decoder_supported_formats,
             simulcast_capability_helper,
+            context,
         })
     }
 }
@@ -847,7 +873,7 @@ impl VideoCodecCapability for AmfVideoCodecCapability {
     ) -> Option<VideoDecoder> {
         let codec_type = codec_type_from_format(&format)?;
         Some(VideoDecoder::new_with_handler(Box::new(
-            AmfVideoDecoder::new(codec_type),
+            AmfVideoDecoder::new(codec_type, self.context.clone()),
         )))
     }
 }
@@ -855,10 +881,15 @@ impl VideoCodecCapability for AmfVideoCodecCapability {
 #[cfg(test)]
 impl AmfVideoCodecCapability {
     fn new_for_test(
+        context: Context,
         encoder_supported_formats: Vec<SdpVideoFormat>,
         decoder_supported_formats: Vec<SdpVideoFormat>,
     ) -> Result<Self> {
-        Self::new_with_formats(encoder_supported_formats, decoder_supported_formats)
+        Self::new_with_formats(
+            context,
+            encoder_supported_formats,
+            decoder_supported_formats,
+        )
     }
 }
 
@@ -877,9 +908,17 @@ mod tests {
         supported_formats
     }
 
+    /// テスト用の AMF Context を作成する。
+    fn test_context() -> Context {
+        AmfLibrary::instance()
+            .create_context()
+            .expect("テスト用の AMF Context の作成に失敗しました")
+    }
+
     #[test]
     fn amf_capability_has_expected_implementation_name() {
         let capability = AmfVideoCodecCapability::new_for_test(
+            test_context(),
             test_supported_formats(&[VideoCodecType::H264]),
             test_supported_formats(&[VideoCodecType::H264]),
         )
@@ -890,6 +929,7 @@ mod tests {
     #[test]
     fn amf_capability_supports_formats_per_direction() {
         let capability = AmfVideoCodecCapability::new_for_test(
+            test_context(),
             test_supported_formats(&[VideoCodecType::H264, VideoCodecType::Av1]),
             test_supported_formats(&[VideoCodecType::H264, VideoCodecType::H265]),
         )
@@ -940,6 +980,7 @@ mod tests {
     #[test]
     fn amf_capability_create_video_encoder_uses_simulcast_adapter() {
         let capability = AmfVideoCodecCapability::new_for_test(
+            test_context(),
             test_supported_formats(&[VideoCodecType::H264]),
             test_supported_formats(&[VideoCodecType::H264]),
         )

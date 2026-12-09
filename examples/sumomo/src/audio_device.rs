@@ -56,8 +56,8 @@ impl AudioDeviceCapturer {
         Ok(Self { capture })
     }
 
-    pub(crate) fn start(&mut self) -> Result<()> {
-        self.capture.start()?;
-        Ok(())
+    /// キャプチャを開始し、実行中のセッションを返す。
+    pub(crate) fn start(&mut self) -> Result<shiguredo_audio_device::AudioCaptureSession<'_>> {
+        Ok(self.capture.start()?)
     }
 }

@@ -20,7 +20,7 @@ sora_sdk = { path = "." }
 # 時雨堂クレート
 
 # AMD AMF (Advanced Media Framework) によるハードウェアエンコード/デコード
-shiguredo_amf = "~2026.3"
+shiguredo_amf = "~2026.4"
 # HTTP プロキシの CONNECT トンネリングと URI パースで利用
 shiguredo_http11 = "~2026.6"
 # libcamera 経由のカメラキャプチャ (Linux 向け)
@@ -28,13 +28,13 @@ shiguredo_libcamera = "~2026.2.0"
 # MP4 ファイルからの映像入力で利用するデマルチプレクサと bitstream 解析
 shiguredo_mp4 = "~2026.5"
 # NVIDIA Video Codec によるハードウェアエンコード/デコード
-shiguredo_nvcodec = "~2026.2"
+shiguredo_nvcodec = "~2026.3"
 # OpenH264 による H.264 ソフトウェアエンコード/デコード
 shiguredo_openh264 = "~2026.2"
 # V4L2 M2M によるハードウェアコーデックと画像変換 (Linux 向け)
 shiguredo_v4l2 = "~2026.2"
 # Intel VPL によるハードウェアエンコード/デコード
-shiguredo_vpl = "~2026.4"
+shiguredo_vpl = "~2026.5"
 # WebRTC スタック本体 (PeerConnection、メディアエンジン等)
 shiguredo_webrtc = "~0.160.0"
 # Sora シグナリングへの接続で利用する WebSocket クライアント実装
@@ -43,7 +43,7 @@ shiguredo_websocket = "~2026.3"
 # 外部クレート
 
 # rustls の暗号バックエンドおよび WebSocket の SecureRandom 実装に利用
-aws-lc-rs = "1.18"
+aws-lc-rs = "1.19"
 # libcamera のフレームバッファを mmap/munmap するための POSIX FFI
 libc = "0.2"
 # DataChannel メッセージの zlib 圧縮/解凍に利用
@@ -53,7 +53,7 @@ nojson = "0.3"
 # OS 標準のルート証明書ストアによるサーバー証明書検証
 rustls-platform-verifier = "0.7"
 # SDK 全体の非同期処理を支える非同期ランタイム
-tokio = "1.53"
+tokio = "1.54"
 
 # MSRV (1.95) の TOML パーサはインラインテーブル内の改行を扱えないためテーブル形式で記述する
 

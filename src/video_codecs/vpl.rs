@@ -6,11 +6,11 @@
 use std::sync::{Arc, Mutex};
 
 use shiguredo_vpl::{
-    AdapterSelector, Av1EncoderConfig, CodecConfig, DecodedFrame, Decoder, DecoderCodec,
-    DecoderConfig, EncodeOptions, EncodedFrame, Encoder, EncoderConfig, Error as VplError,
-    FnDecodeHandler, FnEncodeHandler, FrameFormat, H264EncoderConfig, HevcEncoderConfig,
-    PictureType, RateControlMode, ReconfigureParams, VideoCodecType as VplCodecType,
-    Vp9EncoderConfig, Vp9Profile, frame_type, list_adapters, supported_codecs,
+    AdapterSelector, Av1EncoderConfig, CodecConfig, DecodedFrame, Decoder, DecoderConfig,
+    EncodeOptions, EncodedFrame, Encoder, EncoderConfig, Error as VplError, FnDecodeHandler,
+    FnEncodeHandler, FrameData, FrameFormat, H264EncoderConfig, HevcEncoderConfig, PictureType,
+    RateControlMode, ReconfigureParams, VideoCodecType as VplCodecType, Vp9EncoderConfig,
+    Vp9Profile, frame_type, list_adapters, supported_codecs,
 };
 use shiguredo_webrtc::{
     CodecSpecificInfo, EncodedImage, EncodedImageBuffer, EncodedImageRef, EnvironmentRef,
@@ -44,10 +44,10 @@ fn collect_supported_formats(
             VplCodecType::Vp9 => VideoCodecType::Vp9,
             VplCodecType::Av1 => VideoCodecType::Av1,
         };
-        if info.encoding.supported {
+        if info.encoding.is_some() {
             encoder_supported_formats.extend(helpers::supported_formats_for_codec(codec_type));
         }
-        if info.decoding.supported {
+        if info.decoding.is_some() {
             decoder_supported_formats.extend(helpers::supported_formats_for_codec(codec_type));
         }
     }
@@ -70,12 +70,12 @@ fn encoder_codec_config(codec_type: VideoCodecType) -> Option<CodecConfig> {
 }
 
 // コーデック種別から VPL 固有のデコーダー設定を返す。
-fn decoder_codec(codec_type: VideoCodecType) -> Option<DecoderCodec> {
+fn decoder_codec(codec_type: VideoCodecType) -> Option<VplCodecType> {
     match codec_type {
-        VideoCodecType::H264 => Some(DecoderCodec::H264),
-        VideoCodecType::H265 => Some(DecoderCodec::Hevc),
-        VideoCodecType::Vp9 => Some(DecoderCodec::Vp9),
-        VideoCodecType::Av1 => Some(DecoderCodec::Av1),
+        VideoCodecType::H264 => Some(VplCodecType::H264),
+        VideoCodecType::H265 => Some(VplCodecType::Hevc),
+        VideoCodecType::Vp9 => Some(VplCodecType::Vp9),
+        VideoCodecType::Av1 => Some(VplCodecType::Av1),
         _ => None,
     }
 }
@@ -410,13 +410,13 @@ impl VideoEncoderHandler for VplVideoEncoder {
             return VideoCodecStatus::Error;
         };
         let (coded_width, coded_height) = encoder.coded_size();
-        let Some((coded_nv12_size, y_plane_size, dst_stride_y, dst_stride_uv)) =
-            || -> Option<(usize, usize, i32, i32)> {
+        let Some((coded_nv12_size, y_plane_size, dst_stride)) =
+            || -> Option<(usize, usize, i32)> {
                 let y_plane_size = coded_width.checked_mul(coded_height)?;
-                let coded_nv12_size = FrameFormat::Nv12.frame_size(coded_width, coded_height)?;
-                let dst_stride_y = i32::try_from(coded_width).ok()?;
-                let dst_stride_uv = dst_stride_y;
-                Some((coded_nv12_size, y_plane_size, dst_stride_y, dst_stride_uv))
+                let uv_plane_size = coded_width.checked_mul(coded_height / 2)?;
+                let coded_nv12_size = y_plane_size.checked_add(uv_plane_size)?;
+                let dst_stride = i32::try_from(coded_width).ok()?;
+                Some((coded_nv12_size, y_plane_size, dst_stride))
             }()
         else {
             rtc_log_error!(
@@ -438,9 +438,9 @@ impl VideoEncoderHandler for VplVideoEncoder {
                 i420.v_data(),
                 src_stride_v,
                 dst_y,
-                dst_stride_y,
+                dst_stride,
                 dst_uv,
-                dst_stride_uv,
+                dst_stride,
                 frame_width_i32,
                 frame_height_i32,
             ) {
@@ -461,7 +461,14 @@ impl VideoEncoderHandler for VplVideoEncoder {
         let Some(encoder) = self.encoder.as_mut() else {
             return VideoCodecStatus::Error;
         };
-        if let Err(err) = encoder.encode(&nv12, callback_value, &encode_options) {
+        let (dst_y, dst_uv) = nv12.split_at(y_plane_size);
+        let encoded_frame = FrameData::SemiPlanar {
+            y: dst_y,
+            y_pitch: coded_width,
+            uv: dst_uv,
+            uv_pitch: coded_width,
+        };
+        if let Err(err) = encoder.encode(encoded_frame, callback_value, &encode_options) {
             rtc_log_error!("VPL encode failed for {:?}: {}", self.codec_type, err);
             return VideoCodecStatus::Error;
         }
@@ -562,12 +569,43 @@ fn handle_vpl_decode_callback(
             return;
         }
     };
-    let pitch_i32 = match i32::try_from(frame.pitch()) {
+    // エンコーダー生成時に FrameFormat::Nv12 を指定しているので、
+    // NV12 以外のフレームがやってくることは無いはず。
+    if frame.frame_format() != FrameFormat::Nv12 {
+        rtc_log_error!(
+            "VPL decode callback: unsupported frame format: {:?}",
+            frame.frame_format()
+        );
+        return;
+    }
+    let (src_y, src_y_pitch, src_uv, src_uv_pitch) = match frame.data() {
+        FrameData::SemiPlanar {
+            y,
+            y_pitch,
+            uv,
+            uv_pitch,
+        } => (y, y_pitch, uv, uv_pitch),
+        FrameData::Packed { .. } => {
+            rtc_log_error!("VPL decode callback: packed frame is not supported");
+            return;
+        }
+    };
+    let src_y_pitch_i32 = match i32::try_from(src_y_pitch) {
         Ok(v) => v,
         Err(_) => {
             rtc_log_error!(
-                "VPL decoded frame pitch exceeds i32::MAX: {}",
-                frame.pitch()
+                "VPL decoded frame Y pitch exceeds i32::MAX: {}",
+                src_y_pitch
+            );
+            return;
+        }
+    };
+    let src_uv_pitch_i32 = match i32::try_from(src_uv_pitch) {
+        Ok(v) => v,
+        Err(_) => {
+            rtc_log_error!(
+                "VPL decoded frame UV pitch exceeds i32::MAX: {}",
+                src_uv_pitch
             );
             return;
         }
@@ -579,10 +617,10 @@ fn handle_vpl_decode_callback(
     {
         let (dst_y, dst_uv) = nv12.planes_mut();
         if !nv12_copy(
-            frame.y(),
-            pitch_i32,
-            frame.uv(),
-            pitch_i32,
+            src_y,
+            src_y_pitch_i32,
+            src_uv,
+            src_uv_pitch_i32,
             dst_y,
             dst_stride_y,
             dst_uv,
