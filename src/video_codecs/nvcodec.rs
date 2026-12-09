@@ -549,6 +549,7 @@ impl NvCodecVideoDecoder {
             device_id: self.device_id,
             max_num_decode_surfaces: 20,
             max_display_delay: 0,
+            reconfigure_enabled: false,
             surface_format: SurfaceFormat::Nv12,
         })
     }

@@ -11,6 +11,37 @@
 
 ## develop
 
+## 2026.4.0
+
+**リリース日**: 2026-12-09
+
+- [CHANGE] Rust toolchain と MSRV を 1.95 に上げる
+  - rust-toolchain.toml の channel と CI の toolchain を 1.95 に、Cargo.toml の rust-version を 1.95 にする
+  - @melpon
+- [ADD] `SoraConnectionContextConfig` に `network_thread` と `signaling_thread` を追加する
+  - `SoraConnectionContext` が使う network thread と signaling thread を利用者が指定できるようになる
+  - どちらも `None` の場合は `SoraConnectionContext` が生成して start する
+  - `Some` を指定する場合は start 済みのスレッドを渡す。 `SoraConnectionContext` は start を呼ばない
+  - `AdmConfig::UseExternal` の ADM は、その構築時に渡したスレッドを `network_thread` に渡す。一致しない場合は panic する
+  - @melpon
+- [ADD] AMF の VP9 デコーダーに対応する
+  - `AmfVideoCodecCapability` が VP9 のデコードに対応する
+  - @melpon
+- [UPDATE] shiguredo_libcamera を 2026.1.0 から 2026.2.0 にアップデートする
+  - @melpon
+- [UPDATE] shiguredo_webrtc を 0.155.0 から 0.160.0 にアップデートする
+  - libwebrtc のリリースビルドではログ出力が既定で無効になるため、SDK のログを出力するには `shiguredo_webrtc::log::LoggingConfig::set_debug_severity` でしきい値を設定する
+  - @melpon
+- [UPDATE] shiguredo_amf を 2026.3.0 から 2026.4.0 にアップデートする
+  - @melpon
+- [UPDATE] shiguredo_nvcodec を 2026.2.0 から 2026.3.0 にアップデートする
+  - @melpon
+- [UPDATE] shiguredo_vpl を 2026.4.0 から 2026.5.0 にアップデートする
+  - @melpon
+- [FIX] sumomo が映像を受信した後に segfault するのを修正する
+  - 受信した `VideoTrack` より先に `SoraConnectionContext` を破棄していたため、track の破棄時に signaling thread へ到達できず segfault していた
+  - @melpon
+
 ## 2026.3.0
 
 **リリース日**: 2026-10-11

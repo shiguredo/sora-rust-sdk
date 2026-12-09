@@ -176,17 +176,12 @@ fn test_audio_capture_start_stop() {
         }
     };
 
-    let start_result = capture.start();
-    assert!(
-        start_result.is_ok(),
-        "キャプチャ開始に失敗: {:?}",
-        start_result.err()
-    );
+    let session = capture.start().expect("キャプチャを開始できませんでした");
 
     // フレームを受け取る時間を確保
     std::thread::sleep(Duration::from_millis(500));
 
-    capture.stop();
+    session.stop();
     println!("キャプチャ開始・停止テスト完了");
 }
 
@@ -224,17 +219,12 @@ fn test_audio_capture_frame_received() {
         }
     };
 
-    let start_result = capture.start();
-    assert!(
-        start_result.is_ok(),
-        "キャプチャ開始に失敗: {:?}",
-        start_result.err()
-    );
+    let session = capture.start().expect("キャプチャを開始できませんでした");
 
     // フレームを受け取る時間を確保（1秒）
     std::thread::sleep(Duration::from_secs(1));
 
-    capture.stop();
+    session.stop();
 
     let count = frame_count.load(Ordering::SeqCst);
     assert!(count > 0, "フレームを受信できませんでした");
@@ -284,16 +274,11 @@ fn test_audio_frame_format_conversion() {
         }
     };
 
-    let start_result = capture.start();
-    assert!(
-        start_result.is_ok(),
-        "キャプチャ開始に失敗: {:?}",
-        start_result.err()
-    );
+    let session = capture.start().expect("キャプチャを開始できませんでした");
 
     std::thread::sleep(Duration::from_secs(1));
 
-    capture.stop();
+    session.stop();
 
     let s16 = s16_count.load(Ordering::SeqCst);
     let f32_val = f32_count.load(Ordering::SeqCst);
