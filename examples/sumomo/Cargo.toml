@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 noargs = "0.4"
 nojson.workspace = true
-raw_player = { version = "2026.2", optional = true }
+raw_player = { version = "2026.3", optional = true }
 rustls-pki-types = "1.16"
 shiguredo_audio_device = { version = "2026.3", optional = true }
 shiguredo_video_device = { version = "2026.4", optional = true }

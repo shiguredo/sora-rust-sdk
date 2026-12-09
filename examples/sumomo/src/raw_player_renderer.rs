@@ -17,9 +17,9 @@ impl Drop for SdlCleanupGuard {
 }
 
 pub(crate) struct RawPlayerRenderer {
-    texture: Option<raw_player::Texture>,
-    renderer: Option<raw_player::Renderer>,
-    window: Option<raw_player::Window>,
+    texture: Option<raw_player::texture::Texture>,
+    renderer: Option<raw_player::renderer::Renderer>,
+    window: Option<raw_player::window::Window>,
     // フィールドの暗黙 drop 順に依存せず、texture → renderer → window の順に
     // 明示的に drop した後に quit() を呼ぶための RAII guard。
     #[expect(dead_code)]
@@ -31,8 +31,8 @@ impl RawPlayerRenderer {
     pub(crate) fn new(title: &str, width: i32, height: i32) -> Result<Self> {
         raw_player::init()?;
         let cleanup_guard = SdlCleanupGuard;
-        let window = raw_player::Window::new(title, width, height)?;
-        let renderer = raw_player::Renderer::new(&window)?;
+        let window = raw_player::window::Window::new(title, width, height)?;
+        let renderer = raw_player::renderer::Renderer::new(&window)?;
         Ok(Self {
             texture: None,
             renderer: Some(renderer),
@@ -55,7 +55,7 @@ impl RawPlayerRenderer {
                 .as_mut()
                 .expect("BUG: window must not be None")
                 .set_size(width, height)?;
-            self.texture = Some(raw_player::Texture::new_yuv(
+            self.texture = Some(raw_player::texture::Texture::new_yuv(
                 self.renderer
                     .as_ref()
                     .expect("BUG: renderer must not be None"),
@@ -87,12 +87,14 @@ impl RawPlayerRenderer {
     }
 
     pub(crate) fn poll_events(&mut self) {
-        while let Some(event) = raw_player::poll_event() {
+        while let Some(event) = raw_player::event::poll_event() {
             match event {
-                raw_player::Event::Quit | raw_player::Event::WindowClose => {
+                raw_player::event::Event::Quit | raw_player::event::Event::WindowClose => {
                     self.running = false;
                 }
-                raw_player::Event::KeyDown { keycode } if keycode == raw_player::KEYCODE_ESCAPE => {
+                raw_player::event::Event::KeyDown { keycode }
+                    if keycode == raw_player::event::KEYCODE_ESCAPE =>
+                {
                     self.running = false;
                 }
                 _ => {}

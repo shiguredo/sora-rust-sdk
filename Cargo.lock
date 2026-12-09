@@ -839,11 +839,11 @@ dependencies = [
 
 [[package]]
 name = "raw_player"
-version = "2026.2.0"
+version = "2026.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb965dfbf440afb6ea2315bf3cd5e0a5b28f6375a8cce9f02f1296c89d1caf07"
+checksum = "524667c096fc940f7b84d012a9fdd55a932b2dcbee410222eb93652bfc814e99"
 dependencies = [
- "bindgen 0.72.1",
+ "bindgen 0.73.2",
  "shiguredo_cmake",
  "shiguredo_toml",
 ]
