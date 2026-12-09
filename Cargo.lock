@@ -1227,9 +1227,9 @@ dependencies = [
 
 [[package]]
 name = "shiguredo_vpl"
-version = "2026.4.0"
+version = "2026.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9035e2f7d38c5a6ddcb69dc00b666b43e17ef6bab1546959dc44f7137c7ac79"
+checksum = "1399c860449c0ee37664e9f48470b79923fd101ed6b26bb087246d226b489c01"
 dependencies = [
  "bindgen 0.72.1",
  "shiguredo_cmake",

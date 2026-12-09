@@ -29,6 +29,8 @@
   - @melpon
 - [UPDATE] shiguredo_nvcodec を 2026.2.0 から 2026.3.0 にアップデートする
   - @melpon
+- [UPDATE] shiguredo_vpl を 2026.4.0 から 2026.5.0 にアップデートする
+  - @melpon
 - [FIX] sumomo が映像を受信した後に segfault するのを修正する
   - 受信した `VideoTrack` より先に `SoraConnectionContext` を破棄していたため、track の破棄時に signaling thread へ到達できず segfault していた
   - @melpon
