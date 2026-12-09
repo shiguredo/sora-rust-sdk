@@ -28,7 +28,7 @@ shiguredo_libcamera = "~2026.2.0"
 # MP4 ファイルからの映像入力で利用するデマルチプレクサと bitstream 解析
 shiguredo_mp4 = "~2026.5"
 # NVIDIA Video Codec によるハードウェアエンコード/デコード
-shiguredo_nvcodec = "~2026.2"
+shiguredo_nvcodec = "~2026.3"
 # OpenH264 による H.264 ソフトウェアエンコード/デコード
 shiguredo_openh264 = "~2026.2"
 # V4L2 M2M によるハードウェアコーデックと画像変換 (Linux 向け)

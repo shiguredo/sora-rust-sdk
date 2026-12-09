@@ -1180,9 +1180,9 @@ checksum = "82e773aead88d11a806c8b78dbc2577afb3a20fcc80108aafb3724f6dbb9fbe0"
 
 [[package]]
 name = "shiguredo_nvcodec"
-version = "2026.2.0"
+version = "2026.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab3b51ad8dee83d36d84d7f4c8bddb529523143b3303ff8d861829360cd1462a"
+checksum = "f4d0e4e367c75e7bfcdd8f8b5087df3356ba284720cb2efaffe6d9fed1305333"
 dependencies = [
  "bindgen 0.72.1",
  "shiguredo_toml",
