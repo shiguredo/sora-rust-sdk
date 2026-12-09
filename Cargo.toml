@@ -43,7 +43,7 @@ shiguredo_websocket = "~2026.3"
 # 外部クレート
 
 # rustls の暗号バックエンドおよび WebSocket の SecureRandom 実装に利用
-aws-lc-rs = "1.18"
+aws-lc-rs = "1.19"
 # libcamera のフレームバッファを mmap/munmap するための POSIX FFI
 libc = "0.2"
 # DataChannel メッセージの zlib 圧縮/解凍に利用
@@ -53,7 +53,7 @@ nojson = "0.3"
 # OS 標準のルート証明書ストアによるサーバー証明書検証
 rustls-platform-verifier = "0.7"
 # SDK 全体の非同期処理を支える非同期ランタイム
-tokio = "1.53"
+tokio = "1.54"
 
 # MSRV (1.95) の TOML パーサはインラインテーブル内の改行を扱えないためテーブル形式で記述する
 
