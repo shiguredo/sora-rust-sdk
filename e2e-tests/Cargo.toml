@@ -38,7 +38,7 @@ serial_test = "4.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # 音声キャプチャデバイスの E2E テストに利用
-shiguredo_audio_device = "2026.3"
+shiguredo_audio_device = "2026.4"
 
 [features]
 default = []

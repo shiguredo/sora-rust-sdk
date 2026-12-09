@@ -1135,9 +1135,9 @@ dependencies = [
 
 [[package]]
 name = "shiguredo_audio_device"
-version = "2026.3.0"
+version = "2026.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a36df0bc1ea28e9c5399a10f9b1b2f99243ebe1d0a0ab6871f9dbdaf2667dc2"
+checksum = "c79c5704080a82777949ebcb2d5a45e7e17b7e225d780c6a95e47fa1c3c44647"
 dependencies = [
  "bindgen 0.72.1",
  "cc",
