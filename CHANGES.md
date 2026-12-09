@@ -11,6 +11,9 @@
 
 ## develop
 
+- [CHANGE] Rust toolchain と MSRV を 1.95 に上げる
+  - rust-toolchain.toml の channel と CI の toolchain を 1.95 に、Cargo.toml の rust-version を 1.95 にする
+  - @melpon
 - [ADD] `SoraConnectionContextConfig` に `network_thread` と `signaling_thread` を追加する
   - `SoraConnectionContext` が使う network thread と signaling thread を利用者が指定できるようになる
   - どちらも `None` の場合は `SoraConnectionContext` が生成して start する
@@ -33,12 +36,6 @@
   - @melpon
 - [FIX] sumomo が映像を受信した後に segfault するのを修正する
   - 受信した `VideoTrack` より先に `SoraConnectionContext` を破棄していたため、track の破棄時に signaling thread へ到達できず segfault していた
-  - @melpon
-
-### misc
-
-- [UPDATE] Rust toolchain と MSRV を 1.95 に上げる
-  - rust-toolchain.toml の channel と CI の toolchain を 1.95 に、Cargo.toml の rust-version を 1.95 にする
   - @melpon
 
 ## 2026.3.0
