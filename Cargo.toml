@@ -20,7 +20,7 @@ sora_sdk = { path = "." }
 # 時雨堂クレート
 
 # AMD AMF (Advanced Media Framework) によるハードウェアエンコード/デコード
-shiguredo_amf = "~2026.3"
+shiguredo_amf = "~2026.4"
 # HTTP プロキシの CONNECT トンネリングと URI パースで利用
 shiguredo_http11 = "~2026.6"
 # libcamera 経由のカメラキャプチャ (Linux 向け)

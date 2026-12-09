@@ -13,7 +13,7 @@ use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt;
 use shiguredo_http11::{Request, ResponseDecoder, uri::Uri};
 use shiguredo_webrtc::{AudioTrack, VideoTrack};
-use sora_sdk::{JsonString, Result, SoraConnectionContext};
+use sora_sdk::{CodecDirection, JsonString, Result, SoraConnectionContext};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -689,6 +689,41 @@ pub fn verify_audio_codec_mime_type(
     expected_mime_type: &str,
 ) -> bool {
     verify_codec_mime_type_internal(stats_json, stat_type, expected_mime_type, "audio")
+}
+
+/// 統計情報から指定した方向の video RTP の実装名が `expected_substring` を含むか確認する。
+///
+/// [CodecDirection::Encoder] の場合は `outbound-rtp` の `encoderImplementation`、
+/// [CodecDirection::Decoder] の場合は `inbound-rtp` の `decoderImplementation` を確認する。
+pub fn verify_video_implementation_contains(
+    stats_json: &JsonString,
+    direction: CodecDirection,
+    expected_substring: &str,
+) -> bool {
+    parse_stats_lossy(stats_json)
+        .iter()
+        .any(|stat| match direction {
+            CodecDirection::Encoder => {
+                let WebRtcStat::OutboundRtp(outbound) = stat else {
+                    return false;
+                };
+                outbound.sent.rtp_stream.kind == "video"
+                    && outbound
+                        .encoder_implementation
+                        .as_deref()
+                        .is_some_and(|implementation| implementation.contains(expected_substring))
+            }
+            CodecDirection::Decoder => {
+                let WebRtcStat::InboundRtp(inbound) = stat else {
+                    return false;
+                };
+                inbound.kind() == "video"
+                    && inbound
+                        .decoder_implementation
+                        .as_deref()
+                        .is_some_and(|implementation| implementation.contains(expected_substring))
+            }
+        })
 }
 
 /// 統計情報から data-channel タイプのエントリを検索し、指定した label が存在するか確認する。
