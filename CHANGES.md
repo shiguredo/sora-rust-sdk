@@ -11,6 +11,10 @@
 
 ## develop
 
+## 2026.4.0
+
+**リリース日**: 2026-12-09
+
 - [CHANGE] Rust toolchain と MSRV を 1.95 に上げる
   - rust-toolchain.toml の channel と CI の toolchain を 1.95 に、Cargo.toml の rust-version を 1.95 にする
   - @melpon

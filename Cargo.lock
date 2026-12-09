@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "sora_sdk"
-version = "2026.4.0-canary.1"
+version = "2026.4.0"
 dependencies = [
  "aws-lc-rs",
  "libc",
