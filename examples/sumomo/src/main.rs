@@ -591,13 +591,15 @@ fn handle_on_remove_track_event(
 /// connection を構築し、`run()` を別タスクとして開始する。
 ///
 /// capturer は run タスク内で保持され、run 完了時に drop される。
-/// disconnect に使う [SoraConnectionHandle] と、run の完了を待つ `JoinHandle` を返す。
+/// disconnect に使う [SoraConnectionHandle]、run の完了を待つ `JoinHandle`、
+/// 受信 track より長く生かすための [SoraConnectionContext] を返す。
 fn build_and_run_connection(
     args: &Args,
     event_tx: mpsc::UnboundedSender<AppEvent>,
 ) -> Result<(
     SoraConnectionHandle,
     tokio::task::JoinHandle<sora_sdk::Result<sora_sdk::DisconnectReason>>,
+    Arc<SoraConnectionContext>,
 )> {
     // 送信ロールかつ音声が有効で、--audio-input-device が指定された場合は SumomoAdm を使用する。
     // 外部 ADM は SoraConnectionContext の network thread 上でメソッドを実行する必要があるため、
@@ -674,7 +676,7 @@ fn build_and_run_connection(
         let _video_capturer = video_capturer;
         connection.run().await
     });
-    Ok((handle, run_handle))
+    Ok((handle, run_handle, context))
 }
 
 /// connection を終了する。
@@ -754,7 +756,8 @@ async fn main() -> Result<()> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AppEvent>();
     let (frame_tx, mut frame_rx) = mpsc::channel::<I420Frame>(2);
 
-    let (handle, mut run_handle) = build_and_run_connection(&args, event_tx.clone())?;
+    // context は受信 track の破棄より後に drop する必要があるため、main のスコープで保持する
+    let (handle, mut run_handle, context) = build_and_run_connection(&args, event_tx.clone())?;
     let mut tracks: HashMap<String, TrackEntry> = HashMap::new();
 
     // duration が指定されている場合はタイマーを設定
@@ -839,6 +842,10 @@ async fn main() -> Result<()> {
     for entry in tracks.values_mut() {
         entry.video_track.remove_sink(&entry.sink);
     }
+
+    // SoraConnectionContext を破棄する前に VideoTrack を破棄しておく必要がある
+    drop(tracks);
+    drop(context);
 
     // 最初に観測した renderer error を primary として返す。
     match renderer_error {

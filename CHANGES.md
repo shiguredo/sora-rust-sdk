@@ -22,6 +22,9 @@
 - [UPDATE] shiguredo_webrtc を 0.155.0 から 0.160.0 にアップデートする
   - libwebrtc のリリースビルドではログ出力が既定で無効になるため、SDK のログを出力するには `shiguredo_webrtc::log::LoggingConfig::set_debug_severity` でしきい値を設定する
   - @melpon
+- [FIX] sumomo が映像を受信した後に segfault するのを修正する
+  - 受信した `VideoTrack` より先に `SoraConnectionContext` を破棄していたため、track の破棄時に signaling thread へ到達できず segfault していた
+  - @melpon
 
 ### misc
 
