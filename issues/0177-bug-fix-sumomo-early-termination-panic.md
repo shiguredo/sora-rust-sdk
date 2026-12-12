@@ -3,7 +3,7 @@
 - Created: 2026-12-11
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-sumomo-early-termination-panic
-- Polished: {YYYY-MM-DD}
+- Polished: 2026-12-12
 
 ## 目的
 
@@ -36,26 +36,30 @@ TCP 接続が拒否されて run タスクが即座に終了するため、`--du
 ## 設計方針
 
 - main ループの `run_handle` 分岐で `JoinHandle` の結果を受け取り、ループを抜けた後の終了処理に渡す
-  - `JoinHandle` を二度 poll しないことを型で保証できる形にする
-  - 例: select の分岐を `result = &mut run_handle => { run_result = Some(result); break; }` にし、`shutdown_connection` は完了済みの結果を `Option` で受け取る
+  - `JoinHandle` を二度 poll しないことを型で保証するため、`JoinHandle` と完了済みの結果を別々の引数で渡さず、どちらか一方だけを表す enum を `shutdown_connection` に渡す
+    - `Completed(std::result::Result<Result<sora_sdk::DisconnectReason>, tokio::task::JoinError>)`: select の `run_handle` 分岐が完了し、`JoinHandle` の結果を読み出し済み
+    - `Running(tokio::task::JoinHandle<Result<sora_sdk::DisconnectReason>>)`: duration 経過、event channel close、renderer error でループを抜け、`run_handle` の完了をまだ観測していない
+  - select の分岐は `result = &mut run_handle => { run_result = Some(result); break; }` とし、ループを抜けた後に `run_result` が `Some` なら `Completed`、`None` なら `Running` を組み立てる
+- `shutdown_connection` は enum を受け取り、`Completed` の場合は `JoinHandle` を poll せずに結果を使い、`Running` の場合は従来どおり `is_finished()` を見て、完了済みなら disconnect を送らずに待ち、未完了なら `disconnect()` を送ってから待つ
+  - `Completed` の `JoinError` は `AppError::WorkerPanic` に変換し、内側の `Err(AppError)` はそのまま終了結果にする
 - 早期終了時も `run()` の `Result` を終了結果として扱う。`Err` は `AppError` として非ゼロで終了し、`Ok(DisconnectReason)` は理由をログに出して 0 で終了する
-- 既存の duration 経過、event channel close、renderer error の終了経路の動作は変えない
-- `shutdown_connection` のテストに、`JoinHandle` を select で完了させてから渡すケースを追加する
+- 既存の duration 経過、event channel close、renderer error の終了経路は `Running` として扱い、`is_finished()` に応じた disconnect と `run()` の完了待ちを含めて動作を変えない
+- `shutdown_connection` のテストに、select で完了させた `JoinHandle` の結果を `Completed` として渡し、panic せずに結果を返すケースを追加する
 
 ## 完了条件
 
 - 上記の再現手順で panic せず、接続エラーがログに出力され、exit code が非ゼロになる
 - duration 経過、event channel close、renderer error の終了経路が従来どおり動作する
 - server 起因で `run()` が `Ok` を返した場合は panic せず、disconnect reason をログに出して 0 で終了する
-- `shutdown_connection` のテストに、`JoinHandle` がすでに完了しているケース (select で poll 済み) が追加されている
+- `shutdown_connection` のテストに、select で完了させた `JoinHandle` の結果を `Completed` として渡し、panic せずに結果を返すケースが追加されている
 - `cargo test --workspace` が成功する
 - `cargo clippy --workspace --all-targets -- -D warnings` が成功する
 - `CHANGES.md` の develop セクションに `[FIX]` エントリを追記する
 
 ## 解決方法
 
-1. `shutdown_connection` のシグネチャを変更し、`run_handle` の代わりに完了済みの `run()` の結果を受け取れるようにする
-2. `examples/sumomo/src/main.rs` の main ループで `run_handle` の結果を保持し、ループを抜けたら `shutdown_connection` に渡す
-3. `examples/sumomo/src/tests.rs` の `shutdown_connection` のテストを新しいシグネチャに合わせ、select で完了させた `JoinHandle` を渡すケースを追加する
+1. `shutdown_connection` のシグネチャを変更し、`JoinHandle` と完了済みの結果のどちらか一方だけを表す enum を受け取るようにする
+2. `examples/sumomo/src/main.rs` の main ループで `run_handle` の結果を `Option` で保持し、ループを抜けたら `Some` なら `Completed`、`None` なら `Running` を組み立てて `shutdown_connection` に渡す
+3. `examples/sumomo/src/tests.rs` の `shutdown_connection` のテストを新しいシグネチャに合わせ、select で完了させた `JoinHandle` の結果を `Completed` として渡し、panic せずに結果を返すケースを追加する
 4. 再現手順を実行して panic しないことを確認する
 5. `CHANGES.md` を更新する
