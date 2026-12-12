@@ -81,7 +81,21 @@ pub(crate) struct VideoDeviceCapturer {
 
 #[cfg(feature = "media-device")]
 impl VideoDeviceCapturer {
-    pub(crate) fn new(device_id: Option<String>) -> Result<Self> {
+    /// 指定した映像デバイスからフレームを取得するキャプチャーを作る。
+    ///
+    /// `device_id` にはキャプチャするデバイスの一意識別子を指定する。
+    /// `None` の場合は既定のデバイスを使う。
+    /// `width` / `height` / `fps` は取得するフレームの解像度とフレームレートを指定する。
+    ///
+    /// # Errors
+    ///
+    /// 指定したデバイスを利用できない場合にエラーを返す。
+    pub(crate) fn new(
+        device_id: Option<String>,
+        width: i32,
+        height: i32,
+        fps: i32,
+    ) -> Result<Self> {
         use std::sync::{Arc, Mutex};
 
         use shiguredo_webrtc::{
@@ -96,9 +110,9 @@ impl VideoDeviceCapturer {
 
         let config = shiguredo_video_device::VideoCaptureConfig {
             device_id,
-            width: 640,
-            height: 480,
-            fps: 30,
+            width,
+            height,
+            fps,
             pixel_format: None,
         };
 

@@ -40,7 +40,8 @@ sumomo は [WebRTC Native Client Momo](https://github.com/shiguredo/momo) の so
 | `--video-bit-rate` | o | o | |
 | `--video-h264-params` | o | 未実装 | SDK 側は対応済みだが sumomo に未公開 |
 | `--video-h265-params` | o | 未実装 | SDK 側は対応済みだが sumomo に未公開 |
-| `--resolution` | o | 未実装 | Rust SDK は 640x480 固定 |
+| `--resolution` | o | o | 省略時は 640x480 / C++ SDK は QVGA / VGA / HD / FHD / 4K / WIDTHxHEIGHT / Rust SDK は WIDTHxHEIGHT のみ |
+| `--framerate` | 未実装 | o | 省略時は 30fps |
 | `--video-device` | o | o | Rust SDK は `--video-input-device` (media-device フィーチャー時のみ) |
 | `--hw-mjpeg-decoder` | o | 未実装 | NVIDIA Jetson のみで利用可能 |
 | `--input-mp4` | 未実装 | o | MP4 ファイルからエンコード済み映像をそのまま送信する |
