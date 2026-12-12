@@ -34,6 +34,7 @@ pub struct LibcameraVideoCapturerBuilder {
     camera_index: u32,
     width: i32,
     height: i32,
+    fps: Option<i32>,
     native_frame_output: bool,
     controls: Vec<(String, String)>,
 }
@@ -44,6 +45,7 @@ impl Default for LibcameraVideoCapturerBuilder {
             camera_index: DEFAULT_CAMERA_INDEX,
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
+            fps: None,
             native_frame_output: false,
             controls: Vec::new(),
         }
@@ -75,6 +77,14 @@ impl LibcameraVideoCapturerBuilder {
         self
     }
 
+    /// フレームレートを設定する。
+    ///
+    /// 設定しない場合は、カメラの既定のフレームレートを使う。
+    pub fn fps(mut self, fps: i32) -> Self {
+        self.fps = Some(fps);
+        self
+    }
+
     /// ネイティブフレーム出力を設定する。
     ///
     /// `true` の場合、DMA-BUF を経由して [`LibcameraNativeFrameBuffer`] を出力する。
@@ -102,6 +112,10 @@ impl LibcameraVideoCapturerBuilder {
     }
 
     /// [`LibcameraVideoCapturer`] を構築する。
+    ///
+    /// # Errors
+    ///
+    /// 設定値が不正な場合にエラーを返す。
     pub fn build(self) -> Result<LibcameraVideoCapturer> {
         if self.width <= 0 || self.height <= 0 {
             return Err(Error::LibcameraMessage {
@@ -111,6 +125,11 @@ impl LibcameraVideoCapturerBuilder {
                 ),
             });
         }
+        if let Some(fps) = self.fps.filter(|fps| *fps <= 0) {
+            return Err(Error::LibcameraMessage {
+                message: format!("fps must be greater than 0: {fps}"),
+            });
+        }
 
         let source = AdaptedVideoTrackSource::new();
         Ok(LibcameraVideoCapturer {
@@ -118,6 +137,7 @@ impl LibcameraVideoCapturerBuilder {
             camera_index: self.camera_index,
             width: self.width,
             height: self.height,
+            fps: self.fps,
             native_frame_output: self.native_frame_output,
             controls: self.controls,
             stop: Arc::new(AtomicBool::new(false)),
@@ -134,6 +154,7 @@ pub struct LibcameraVideoCapturer {
     camera_index: u32,
     width: i32,
     height: i32,
+    fps: Option<i32>,
     native_frame_output: bool,
     controls: Vec<(String, String)>,
     stop: Arc<AtomicBool>,
@@ -158,6 +179,7 @@ impl LibcameraVideoCapturer {
         let camera_index = self.camera_index;
         let width = self.width;
         let height = self.height;
+        let fps = self.fps;
         let native_frame_output = self.native_frame_output;
         let controls = self.controls.clone();
         let stop = self.stop.clone();
@@ -170,6 +192,7 @@ impl LibcameraVideoCapturer {
                     camera_index,
                     width,
                     height,
+                    fps,
                     native_frame_output,
                     controls,
                     stop,
@@ -423,11 +446,13 @@ enum CapturedFrameBuffers {
     Native(Vec<NativeFrameInfo>),
 }
 
+#[expect(clippy::too_many_arguments)]
 fn run_libcamera_loop(
     source: AdaptedVideoTrackSource,
     camera_index: u32,
     width: i32,
     height: i32,
+    fps: Option<i32>,
     native_frame_output: bool,
     controls: Vec<(String, String)>,
     stop: Arc<AtomicBool>,
@@ -457,6 +482,7 @@ fn run_libcamera_loop(
         source,
         width,
         height,
+        fps,
         native_frame_output,
         controls,
         stop,
@@ -471,11 +497,13 @@ fn run_libcamera_loop(
     result
 }
 
+#[expect(clippy::too_many_arguments)]
 fn run_libcamera_loop_inner(
     camera: &mut Camera,
     mut source: AdaptedVideoTrackSource,
     width: i32,
     height: i32,
+    fps: Option<i32>,
     native_frame_output: bool,
     controls: Vec<(String, String)>,
     stop: Arc<AtomicBool>,
@@ -570,7 +598,11 @@ fn run_libcamera_loop_inner(
         let _ = tx.send((completed.cookie(), Some(timestamp_us)));
     });
 
-    let parsed_controls = parse_controls(&controls)?;
+    let mut parsed_controls = Vec::new();
+    if let Some(fps) = fps {
+        parsed_controls.push(frame_duration_limits(fps));
+    }
+    parsed_controls.extend(parse_controls(&controls)?);
 
     let stride_i32 = i32::try_from(stride).map_err(|_| Error::LibcameraMessage {
         message: format!("stride is too large: {}", stride),
@@ -1124,6 +1156,17 @@ struct ParsedControl {
     value: ControlValue,
 }
 
+/// フレームレートを libcamera のフレーム時間制限コントロールへ変換する。
+fn frame_duration_limits(fps: i32) -> ParsedControl {
+    // libcamera の FrameDurationLimits は 1 フレームあたりの時間をマイクロ秒で表すため、
+    // 下限と上限に同じ値を指定して固定のフレームレートにする。
+    let frame_duration_us = i64::from((1_000_000 / fps).max(1));
+    ParsedControl {
+        id: &core::FRAME_DURATION_LIMITS,
+        value: ControlValue::I64Array(vec![frame_duration_us, frame_duration_us]),
+    }
+}
+
 fn all_control_ids() -> &'static [&'static ControlId] {
     static IDS: &[&ControlId] = &[
         &core::AE_ENABLE,
@@ -1451,6 +1494,19 @@ fn apply_controls(request: &shiguredo_libcamera::Request, controls: &[ParsedCont
 mod tests {
     use super::*;
     use std::sync::mpsc::TryRecvError;
+
+    #[test]
+    fn frame_duration_limits_converts_fps_to_microseconds() {
+        // 30fps は 1 フレームあたり約 33333 マイクロ秒になる。
+        let control = frame_duration_limits(30);
+        assert_eq!(control.id.name(), "FrameDurationLimits");
+        match control.value {
+            ControlValue::I64Array(values) => {
+                assert_eq!(values, vec![33_333, 33_333]);
+            }
+            _ => panic!("FrameDurationLimits は i64 配列で指定されなければなりません"),
+        }
+    }
 
     #[test]
     fn copy_i420_planes_to_buffer_reads_pre_mapped_planes() {

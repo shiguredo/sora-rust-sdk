@@ -6,6 +6,65 @@ use sora_sdk::Role;
 
 use crate::error::Result;
 
+/// 映像キャプチャーの解像度。
+///
+/// 既定値は [`DEFAULT_CAPTURE_RESOLUTION`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Resolution {
+    /// 幅 (ピクセル)。
+    pub(crate) width: i32,
+    /// 高さ (ピクセル)。
+    pub(crate) height: i32,
+}
+
+/// 映像キャプチャーの既定の解像度。
+pub(crate) const DEFAULT_CAPTURE_RESOLUTION: Resolution = Resolution {
+    width: 640,
+    height: 480,
+};
+
+/// 映像キャプチャーの既定のフレームレート。
+pub(crate) const DEFAULT_CAPTURE_FRAMERATE: i32 = 30;
+
+impl Default for Resolution {
+    fn default() -> Self {
+        DEFAULT_CAPTURE_RESOLUTION
+    }
+}
+
+impl Resolution {
+    /// `WIDTHxHEIGHT` 形式の文字列を解釈する。
+    ///
+    /// `WIDTH` と `HEIGHT` は 1 以上の十進整数のみを受け付ける。
+    pub(crate) fn parse(value: &str) -> std::result::Result<Self, &'static str> {
+        let Some((width, height)) = value.split_once('x') else {
+            return Err("resolution は WIDTHxHEIGHT 形式で指定してください");
+        };
+        let width = parse_positive_i32(
+            width,
+            "resolution の WIDTH は 1 以上の整数で指定してください",
+        )?;
+        let height = parse_positive_i32(
+            height,
+            "resolution の HEIGHT は 1 以上の整数で指定してください",
+        )?;
+        Ok(Self { width, height })
+    }
+}
+
+/// 1 以上の十進整数を解釈する。
+///
+/// 空文字列、`+` や `-` を含む値、小数、`i32` の範囲を超える値はエラーにする。
+fn parse_positive_i32(value: &str, error: &'static str) -> std::result::Result<i32, &'static str> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(error);
+    }
+    match value.parse::<i32>() {
+        Ok(number) if number > 0 => Ok(number),
+        _ => Err(error),
+    }
+}
+
 pub(crate) struct Args {
     pub(crate) signaling_urls: Vec<String>,
     pub(crate) channel_id: String,
@@ -15,6 +74,8 @@ pub(crate) struct Args {
     pub(crate) video_codec_type: Option<VideoCodecType>,
     pub(crate) video_codec_implementation: VideoCodecImplementationSelections,
     pub(crate) video_bit_rate: Option<u32>,
+    pub(crate) resolution: Option<Resolution>,
+    pub(crate) framerate: Option<i32>,
     pub(crate) input_mp4: Option<String>,
     pub(crate) openh264_path: Option<String>,
     pub(crate) video_codec_list: bool,
@@ -55,6 +116,8 @@ impl Default for Args {
             video_codec_type: None,
             video_codec_implementation: VideoCodecImplementationSelections::default(),
             video_bit_rate: None,
+            resolution: None,
+            framerate: None,
             input_mp4: None,
             openh264_path: None,
             video_codec_list: false,
@@ -99,6 +162,20 @@ impl Args {
     /// `--video false` 指定時は映像トラックと映像キャプチャーを無効化する。
     pub(crate) fn video_enabled(&self) -> bool {
         self.video.unwrap_or(true)
+    }
+
+    /// 映像キャプチャーの解像度を返す。
+    ///
+    /// `--resolution` の指定がない場合は [`DEFAULT_CAPTURE_RESOLUTION`] を返す。
+    pub(crate) fn capture_resolution(&self) -> Resolution {
+        self.resolution.unwrap_or_default()
+    }
+
+    /// 映像キャプチャーのフレームレートを返す。
+    ///
+    /// `--framerate` の指定がない場合は [`DEFAULT_CAPTURE_FRAMERATE`] を返す。
+    pub(crate) fn capture_framerate(&self) -> i32 {
+        self.framerate.unwrap_or(DEFAULT_CAPTURE_FRAMERATE)
     }
 }
 
@@ -306,6 +383,20 @@ pub(crate) fn parse_args(mut args: noargs::RawArgs) -> Result<Args> {
                 .map_err(|_| "video-bit-rate は数値で指定してください")
         })?;
 
+    let resolution: Option<Resolution> = noargs::opt("resolution")
+        .ty("WIDTHxHEIGHT")
+        .doc("映像キャプチャーの解像度")
+        .take(&mut args)
+        .present_and_then(|o| Resolution::parse(o.value()))?;
+
+    let framerate: Option<i32> = noargs::opt("framerate")
+        .ty("FPS")
+        .doc("映像キャプチャーのフレームレート")
+        .take(&mut args)
+        .present_and_then(|o| {
+            parse_positive_i32(o.value(), "framerate は 1 以上の整数で指定してください")
+        })?;
+
     let input_mp4: Option<String> = noargs::opt("input-mp4")
         .doc("MP4 ファイルからエンコード済み映像をそのまま送信する")
         .take(&mut args)
@@ -462,7 +553,7 @@ pub(crate) fn parse_args(mut args: noargs::RawArgs) -> Result<Args> {
 
     #[cfg(feature = "media-device")]
     let video_input_device: Option<String> = noargs::opt("video-input-device")
-        .doc("使用するビデオ入力デバイスの ID（省略時は FakeVideoCapturer を使用）")
+        .doc("使用するビデオ入力デバイスの unique_id（--list-devices で確認できる。省略時は FakeVideoCapturer を使用）")
         .take(&mut args)
         .present_and_then(|o| Ok::<_, &str>(o.value().to_string()))?;
 
@@ -488,6 +579,8 @@ pub(crate) fn parse_args(mut args: noargs::RawArgs) -> Result<Args> {
         video_codec_type,
         video_codec_implementation: video_codec_implementation.unwrap_or_default(),
         video_bit_rate,
+        resolution,
+        framerate,
         input_mp4,
         openh264_path,
         data_channel_signaling,

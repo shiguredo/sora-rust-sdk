@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -25,13 +26,10 @@ pub(crate) struct FakeVideoCapturerConfig {
     fps: i32,
 }
 
-impl Default for FakeVideoCapturerConfig {
-    fn default() -> Self {
-        Self {
-            width: 640,
-            height: 480,
-            fps: 30,
-        }
+impl FakeVideoCapturerConfig {
+    /// 生成するフレームの解像度とフレームレートを指定する。
+    pub(crate) fn new(width: i32, height: i32, fps: i32) -> Self {
+        Self { width, height, fps }
     }
 }
 
@@ -49,14 +47,23 @@ pub(crate) struct FakeVideoCapturer {
 }
 
 impl FakeVideoCapturer {
+    /// 指定した解像度とフレームレートでフレームを生成するキャプチャーを作る。
+    ///
+    /// # Errors
+    ///
+    /// 設定値が不正な場合にエラーを返す。
     pub(crate) fn new(config: FakeVideoCapturerConfig) -> Result<Self> {
-        let width = if config.width > 0 { config.width } else { 640 };
-        let height = if config.height > 0 {
-            config.height
-        } else {
-            480
-        };
-        let fps = if config.fps > 0 { config.fps } else { 30 };
+        // 0 以下の値ではフレームを生成できないため、呼び出し元の設定ミスとして扱う。
+        if config.width <= 0 || config.height <= 0 || config.fps <= 0 {
+            return Err(io::Error::other(format!(
+                "invalid fake video capturer config: width={} height={} fps={}",
+                config.width, config.height, config.fps
+            ))
+            .into());
+        }
+        let width = config.width;
+        let height = config.height;
+        let fps = config.fps;
         let source = AdaptedVideoTrackSource::new();
         let timestamp_aligner = TimestampAligner::new();
         let video_source = source.cast_to_video_track_source();
@@ -201,4 +208,28 @@ fn tick_once(
             .build()
     };
     source.on_frame(&frame);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_rejects_non_positive_config_values() {
+        // 解像度とフレームレートはフレーム生成に必要なため、0 以下は受け付けない。
+        for (width, height, fps) in [
+            (0, 480, 30),
+            (640, 0, 30),
+            (640, 480, 0),
+            (-1, 480, 30),
+            (640, -1, 30),
+            (640, 480, -1),
+        ] {
+            let result = FakeVideoCapturer::new(FakeVideoCapturerConfig::new(width, height, fps));
+            assert!(
+                result.is_err(),
+                "width={width} height={height} fps={fps} は失敗するはずです"
+            );
+        }
+    }
 }

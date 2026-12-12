@@ -250,6 +250,14 @@ struct TrackEntry {
 
 fn prepare_mp4_state(args: &Args) -> Result<Option<Mp4SampleReader>> {
     if let Some(ref mp4_path) = args.input_mp4 {
+        // MP4 パススルーはファイル側の解像度とフレームレートで送出するため、
+        // キャプチャー向けの解像度とフレームレートの指定は使わない。
+        if args.resolution.is_some() {
+            rtc_log_warning!("--resolution is ignored because --input-mp4 is specified");
+        }
+        if args.framerate.is_some() {
+            rtc_log_warning!("--framerate is ignored because --input-mp4 is specified");
+        }
         Ok(Some(Mp4SampleReader::new(mp4_path)?))
     } else {
         Ok(None)
@@ -453,12 +461,16 @@ fn create_video_capturer(
         return Ok(VideoCapturerHolder::Mp4(mp4_capturer));
     }
 
+    let resolution = args.capture_resolution();
+    let framerate = args.capture_framerate();
+
     #[cfg(feature = "libcamera")]
     {
         if args.use_libcamera {
             let mut builder = sora_sdk::LibcameraVideoCapturer::builder()
-                .width(640)
-                .height(480)
+                .width(resolution.width)
+                .height(resolution.height)
+                .fps(framerate)
                 .native_frame_output(args.use_libcamera_native);
             for (key, value) in &args.libcamera_controls {
                 builder = builder.control(key.clone(), value.clone());
@@ -482,11 +494,18 @@ fn create_video_capturer(
         if let Some(ref device_id) = args.video_input_device {
             return Ok(VideoCapturerHolder::Device(VideoDeviceCapturer::new(
                 Some(device_id.clone()),
+                resolution.width,
+                resolution.height,
+                framerate,
             )?));
         }
     }
 
-    let fake = FakeVideoCapturer::new(FakeVideoCapturerConfig::default())?;
+    let fake = FakeVideoCapturer::new(FakeVideoCapturerConfig::new(
+        resolution.width,
+        resolution.height,
+        framerate,
+    ))?;
     Ok(VideoCapturerHolder::Fake(fake))
 }
 

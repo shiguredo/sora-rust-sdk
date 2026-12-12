@@ -11,6 +11,15 @@
 
 ## develop
 
+- [ADD] sumomo に `--resolution` と `--framerate` を追加する
+  - 映像キャプチャーの解像度とフレームレートを CLI から指定できるようになる
+  - video device / libcamera / fake の各キャプチャーに指定値を渡す
+  - `--input-mp4` と併用した場合は MP4 ファイルの値を使い、指定したオプションは無視する
+  - @melpon
+- [ADD] `LibcameraVideoCapturerBuilder` に `fps` を追加する
+  - libcamera のフレームレートを指定できるようになる
+  - @melpon
+
 ## 2026.4.0
 
 **リリース日**: 2026-12-09

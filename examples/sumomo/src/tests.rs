@@ -543,6 +543,127 @@ fn parse_args_rejects_invalid_adaptive_ptime() {
 }
 
 #[test]
+fn parse_args_accepts_resolution_and_framerate() {
+    // --resolution と --framerate の値がキャプチャー設定用の値として保持されることを確認する。
+    let raw_args = make_raw_args(&[
+        "sumomo",
+        "--signaling-url",
+        "wss://example.com/signaling",
+        "--channel-id",
+        "test-channel",
+        "--role",
+        "sendonly",
+        "--resolution",
+        "960x540",
+        "--framerate",
+        "120",
+    ]);
+    let args =
+        crate::args::parse_args(raw_args).expect("resolution と framerate の解析に失敗しました");
+    assert_eq!(
+        args.capture_resolution(),
+        crate::args::Resolution {
+            width: 960,
+            height: 540
+        },
+        "--resolution 960x540 は幅 960・高さ 540 として扱われるはずです"
+    );
+    assert_eq!(
+        args.capture_framerate(),
+        120,
+        "--framerate 120 はそのまま使われるはずです"
+    );
+}
+
+#[test]
+fn parse_args_uses_default_resolution_and_framerate_when_omitted() {
+    // 指定がない場合は既定の解像度とフレームレートでキャプチャーする。
+    let raw_args = make_raw_args(&[
+        "sumomo",
+        "--signaling-url",
+        "wss://example.com/signaling",
+        "--channel-id",
+        "test-channel",
+        "--role",
+        "sendonly",
+    ]);
+    let args = crate::args::parse_args(raw_args).expect("既定値の解析に失敗しました");
+    assert_eq!(args.resolution, None);
+    assert_eq!(args.framerate, None);
+    assert_eq!(
+        args.capture_resolution(),
+        crate::args::DEFAULT_CAPTURE_RESOLUTION,
+        "指定がない場合の解像度は既定値のはずです"
+    );
+    assert_eq!(
+        args.capture_framerate(),
+        crate::args::DEFAULT_CAPTURE_FRAMERATE,
+        "指定がない場合のフレームレートは既定値のはずです"
+    );
+}
+
+#[test]
+fn parse_args_rejects_invalid_resolution() {
+    // WIDTHxHEIGHT 形式でない値と、幅・高さが 0 以下の値は受け付けない。
+    for value in [
+        "960",
+        "960x",
+        "x540",
+        "0x540",
+        "960x0",
+        "-960x540",
+        "960x-540",
+        "960X540",
+        "abcx540",
+        "960x540x2",
+    ] {
+        let raw_args = make_raw_args(&[
+            "sumomo",
+            "--signaling-url",
+            "wss://example.com/signaling",
+            "--channel-id",
+            "test-channel",
+            "--role",
+            "sendonly",
+            "--resolution",
+            value,
+        ]);
+        let result = crate::args::parse_args(raw_args);
+        assert!(result.is_err(), "resolution {value} は失敗するはずです");
+        let err = result.err().expect("エラーは必ず存在するはずです");
+        assert!(
+            err.to_string().contains("resolution"),
+            "resolution のエラーメッセージが含まれるはずです: {err}"
+        );
+    }
+}
+
+#[test]
+fn parse_args_rejects_invalid_framerate() {
+    // 正の整数以外の値は受け付けない。
+    for value in ["0", "-1", "abc", "30.5", "+30"] {
+        let raw_args = make_raw_args(&[
+            "sumomo",
+            "--signaling-url",
+            "wss://example.com/signaling",
+            "--channel-id",
+            "test-channel",
+            "--role",
+            "sendonly",
+            "--framerate",
+            value,
+        ]);
+        let result = crate::args::parse_args(raw_args);
+        assert!(result.is_err(), "framerate {value} は失敗するはずです");
+        let err = result.err().expect("エラーは必ず存在するはずです");
+        assert!(
+            err.to_string().contains("framerate は 1 以上の整数"),
+            "framerate のエラーメッセージが含まれるはずです: {err}"
+        );
+    }
+}
+
+#[test]
 fn validate_args_rejects_client_cert_without_client_key() {
     let mut args = test_args(VideoCodecImplementationSelections::Auto, None);
     // エラーが期待メッセージと完全一致することを検証する。
