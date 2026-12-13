@@ -1,7 +1,7 @@
 # sumomo に統計情報を定期出力するオプションを追加する
 
 - Created: 2026-12-11
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-13
 - Branch: feature/add-sumomo-stats-output-option
 - Polished: 2026-12-12
 - Deps-Closed: 0113
@@ -56,4 +56,6 @@ SDK には `SoraConnectionHandle::get_stats()` があり、PeerConnection の統
 3. 取得した統計情報を `rtc_log_info!` で `sumomo stats: <JSON>` の形式で出力する。取得に失敗した場合は警告ログを出し、タスクは次の tick を待って継続する
 4. main ループを抜けたら統計タスクを abort してから `shutdown_connection` を呼ぶ
 5. 引数パースの単体テストを追加する
-6. `docs/SUMOMO.md` の「その他」表と `CHANGES.md` の develop セクションを更新する
+6. `examples/sumomo/tests/stats_interval.rs` に、実 Sora へ接続して `sumomo stats: <JSON>` の出力間隔と JSON の内容を検証する integration test を追加する
+7. `examples/sumomo/tests/` の共通ヘルパーを `process` と `sora` に分け、各テストが必要なモジュールだけを読み込むようにする
+8. `docs/SUMOMO.md` の「その他」表と `CHANGES.md` の develop セクションを更新する

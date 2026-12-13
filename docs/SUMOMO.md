@@ -113,6 +113,7 @@ sumomo は [WebRTC Native Client Momo](https://github.com/shiguredo/momo) の so
 |---|---|---|---|
 | `--log-level` | o | 未実装 | Rust SDK は固定で `Info` / raw-player 使用時は `Warning` |
 | `--http-port` / `--http-host` | o | 未実装 | `/stats` エンドポイントで WebRTC 統計情報を JSON で取得できる |
+| `--stats-interval` | 未実装 | o | 指定した秒間隔で PeerConnection の統計情報をログに出力する |
 | `--list-devices` | o | o | Rust SDK は media-device フィーチャー時のみ |
 
 ## ビルド時のフィーチャー

@@ -739,6 +739,28 @@ fn log_disconnect_reason(reason: sora_sdk::DisconnectReason) {
     rtc_log_info!("Connection closed: reason={:?}", reason);
 }
 
+/// 指定した秒間隔で PeerConnection の統計情報をログに出力するタスクを開始する。
+///
+/// 統計情報の取得に失敗した場合は警告を出力し、次の tick まで待って継続する。
+fn spawn_stats_task(
+    handle: SoraConnectionHandle,
+    interval_seconds: u64,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(interval_seconds));
+        // get_stats() の待機で tick が遅れても、遅れた分の tick をまとめて発火せず、
+        // 次の tick を周期の倍数の時刻に 1 回だけ発火させる。
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            match handle.get_stats().await {
+                Ok(stats) => rtc_log_info!("sumomo stats: {}", stats),
+                Err(err) => rtc_log_warning!("Failed to get stats: {}", err),
+            }
+        }
+    })
+}
+
 /// duration が指定されている場合はタイマーを設定する。
 fn create_duration_sleep(args: &Args) -> Option<tokio::time::Sleep> {
     args.duration.map(|secs| {
@@ -792,6 +814,12 @@ async fn main() -> Result<()> {
     // context は受信 track の破棄より後に drop する必要があるため、main のスコープで保持する
     let (handle, mut run_handle, context) = build_and_run_connection(&args, event_tx.clone())?;
     let mut tracks: HashMap<String, TrackEntry> = HashMap::new();
+
+    // get_stats() は専用のタスクで取得する。
+    // --stats-interval の指定がなければタスクも interval も作らない。
+    let stats_task = args
+        .stats_interval
+        .map(|interval_seconds| spawn_stats_task(handle.clone(), interval_seconds));
 
     // duration が指定されている場合はタイマーを設定
     let duration_sleep = create_duration_sleep(&args);
@@ -866,6 +894,10 @@ async fn main() -> Result<()> {
                 }
             }
         }
+    }
+
+    if let Some(stats_task) = stats_task {
+        stats_task.abort();
     }
 
     let deadline = tokio::time::Instant::now() + CONNECTION_SHUTDOWN_TIMEOUT;
