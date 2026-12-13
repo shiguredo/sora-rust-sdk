@@ -11,6 +11,9 @@
 
 ## develop
 
+- [ADD] sumomo に `--stats-interval` を追加する
+  - 指定した秒間隔で PeerConnection の統計情報をログに出力できるようになる
+  - @melpon
 - [ADD] sumomo に `--resolution` と `--framerate` を追加する
   - 映像キャプチャーの解像度とフレームレートを CLI から指定できるようになる
   - video device / libcamera / fake の各キャプチャーに指定値を渡す

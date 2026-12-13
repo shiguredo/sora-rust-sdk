@@ -7,11 +7,13 @@
 //
 // この test は Sora への接続を伴わないため、シグナリング URL 等の環境変数は不要。
 
-mod helpers;
+mod helpers {
+    pub mod process;
+}
 
 use std::time::Duration;
 
-use helpers::run_sumomo;
+use helpers::process::run_sumomo;
 
 /// --version は stdout にバージョン文字列を末尾改行付きで出力し、exit 0 する。
 #[test]

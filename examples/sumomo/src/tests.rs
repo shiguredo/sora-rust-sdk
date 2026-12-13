@@ -641,7 +641,7 @@ fn parse_args_rejects_invalid_resolution() {
 #[test]
 fn parse_args_rejects_invalid_framerate() {
     // 正の整数以外の値は受け付けない。
-    for value in ["0", "-1", "abc", "30.5", "+30"] {
+    for value in ["0", "-1", "abc", "30.5", "+30", "2147483648"] {
         let raw_args = make_raw_args(&[
             "sumomo",
             "--signaling-url",
@@ -659,6 +659,72 @@ fn parse_args_rejects_invalid_framerate() {
         assert!(
             err.to_string().contains("framerate は 1 以上の整数"),
             "framerate のエラーメッセージが含まれるはずです: {err}"
+        );
+    }
+}
+
+#[test]
+fn parse_args_accepts_stats_interval() {
+    // --stats-interval の値が統計出力の間隔として保持されることを確認する。
+    let raw_args = make_raw_args(&[
+        "sumomo",
+        "--signaling-url",
+        "wss://example.com/signaling",
+        "--channel-id",
+        "test-channel",
+        "--role",
+        "sendonly",
+        "--stats-interval",
+        "1",
+    ]);
+    let args = crate::args::parse_args(raw_args).expect("stats-interval の解析に失敗しました");
+    assert_eq!(
+        args.stats_interval,
+        Some(1),
+        "--stats-interval 1 は統計出力を 1 秒間隔で行う指定として扱われるはずです"
+    );
+}
+
+#[test]
+fn parse_args_uses_none_when_stats_interval_omitted() {
+    // 指定がない場合は統計出力を無効にする。
+    let raw_args = make_raw_args(&[
+        "sumomo",
+        "--signaling-url",
+        "wss://example.com/signaling",
+        "--channel-id",
+        "test-channel",
+        "--role",
+        "sendonly",
+    ]);
+    let args = crate::args::parse_args(raw_args).expect("既定値の解析に失敗しました");
+    assert_eq!(
+        args.stats_interval, None,
+        "指定がない場合の統計出力は無効のはずです"
+    );
+}
+
+#[test]
+fn parse_args_rejects_invalid_stats_interval() {
+    // 1 以上の整数以外の値は受け付けない。
+    for value in ["0", "-1", "abc", "1.5", "+1", "18446744073709551616"] {
+        let raw_args = make_raw_args(&[
+            "sumomo",
+            "--signaling-url",
+            "wss://example.com/signaling",
+            "--channel-id",
+            "test-channel",
+            "--role",
+            "sendonly",
+            "--stats-interval",
+            value,
+        ]);
+        let result = crate::args::parse_args(raw_args);
+        assert!(result.is_err(), "stats-interval {value} は失敗するはずです");
+        let err = result.err().expect("エラーは必ず存在するはずです");
+        assert!(
+            err.to_string().contains("stats-interval は 1 以上の整数"),
+            "stats-interval のエラーメッセージが含まれるはずです: {err}"
         );
     }
 }

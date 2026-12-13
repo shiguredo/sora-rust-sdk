@@ -40,11 +40,11 @@ impl Resolution {
         let Some((width, height)) = value.split_once('x') else {
             return Err("resolution は WIDTHxHEIGHT 形式で指定してください");
         };
-        let width = parse_positive_i32(
+        let width = parse_positive(
             width,
             "resolution の WIDTH は 1 以上の整数で指定してください",
         )?;
-        let height = parse_positive_i32(
+        let height = parse_positive(
             height,
             "resolution の HEIGHT は 1 以上の整数で指定してください",
         )?;
@@ -54,13 +54,16 @@ impl Resolution {
 
 /// 1 以上の十進整数を解釈する。
 ///
-/// 空文字列、`+` や `-` を含む値、小数、`i32` の範囲を超える値はエラーにする。
-fn parse_positive_i32(value: &str, error: &'static str) -> std::result::Result<i32, &'static str> {
+/// 空文字列、`+` や `-` を含む値、小数、型 `T` の範囲を超える値はエラーにする。
+fn parse_positive<T>(value: &str, error: &'static str) -> std::result::Result<T, &'static str>
+where
+    T: std::str::FromStr + PartialOrd + From<u8>,
+{
     if !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err(error);
     }
-    match value.parse::<i32>() {
-        Ok(number) if number > 0 => Ok(number),
+    match value.parse::<T>() {
+        Ok(number) if number >= T::from(1u8) => Ok(number),
         _ => Err(error),
     }
 }
@@ -89,6 +92,7 @@ pub(crate) struct Args {
     pub(crate) client_key: Option<String>,
     pub(crate) ca_cert: Option<String>,
     pub(crate) duration: Option<u64>,
+    pub(crate) stats_interval: Option<u64>,
     pub(crate) metadata: Option<String>,
     pub(crate) turn_tls_insecure: bool,
     pub(crate) turn_tls_ca_cert: Option<String>,
@@ -131,6 +135,7 @@ impl Default for Args {
             client_key: None,
             ca_cert: None,
             duration: None,
+            stats_interval: None,
             metadata: None,
             turn_tls_insecure: false,
             turn_tls_ca_cert: None,
@@ -394,7 +399,7 @@ pub(crate) fn parse_args(mut args: noargs::RawArgs) -> Result<Args> {
         .doc("映像キャプチャーのフレームレート")
         .take(&mut args)
         .present_and_then(|o| {
-            parse_positive_i32(o.value(), "framerate は 1 以上の整数で指定してください")
+            parse_positive(o.value(), "framerate は 1 以上の整数で指定してください")
         })?;
 
     let input_mp4: Option<String> = noargs::opt("input-mp4")
@@ -496,6 +501,17 @@ pub(crate) fn parse_args(mut args: noargs::RawArgs) -> Result<Args> {
         .take(&mut args)
         .present_and_then(|o| o.value().parse::<u64>())?;
 
+    let stats_interval: Option<u64> = noargs::opt("stats-interval")
+        .ty("SECONDS")
+        .doc("PeerConnection の統計情報を出力する間隔 (秒)")
+        .take(&mut args)
+        .present_and_then(|o| {
+            parse_positive(
+                o.value(),
+                "stats-interval は 1 以上の整数で指定してください",
+            )
+        })?;
+
     let metadata: Option<String> = noargs::opt("metadata")
         .doc("接続時に Sora へ送信する認証メタデータ (JSON)")
         .take(&mut args)
@@ -593,6 +609,7 @@ pub(crate) fn parse_args(mut args: noargs::RawArgs) -> Result<Args> {
         client_key,
         ca_cert,
         duration,
+        stats_interval,
         metadata,
         turn_tls_insecure,
         turn_tls_ca_cert,

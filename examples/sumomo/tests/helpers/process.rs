@@ -1,4 +1,4 @@
-//! sumomo の integration test 用の共通ヘルパー。
+//! sumomo の child process を起動して出力を回収するヘルパー。
 
 use std::ffi::OsStr;
 use std::io::Read;
