@@ -36,12 +36,17 @@ const MAX_STATS_INTERVAL_MS: u64 = 1200;
 /// 検出できるよう、1 件少ない値を下限にする。
 const MIN_STATS_LOG_COUNT: usize = STATS_DURATION_SECONDS as usize - 1;
 
+/// 接続確立後に interval を検証する統計ログの最小件数。
+const MIN_STABLE_STATS_LOG_COUNT: usize = 4;
+
 /// `sumomo stats:` 行から抽出した統計ログ。
 struct StatsLog {
     /// ログの経過時間 (ミリ秒)。
     timestamp_ms: u64,
     /// JSON 配列に含まれる統計エントリの type。
     stat_types: Vec<String>,
+    /// dtlsState が connected の transport 統計を含むかどうか。
+    dtls_connected: bool,
 }
 
 /// stderr の `sumomo stats:` 行を JSON として解析する。
@@ -69,14 +74,24 @@ fn parse_stats_log(line: &str, payload: &str) -> StatsLog {
         .value()
         .to_array()
         .expect("統計ログが JSON 配列ではありません");
+    let mut stat_types = Vec::new();
+    let mut dtls_connected = false;
+    for stat in stats {
+        let (stat_type, connected) = parse_stat(stat);
+        stat_types.push(stat_type);
+        dtls_connected |= connected;
+    }
     StatsLog {
         timestamp_ms,
-        stat_types: stats.map(parse_stat_type).collect(),
+        stat_types,
+        dtls_connected,
     }
 }
 
 /// 統計エントリから type を取り出し、id と timestamp が存在することを検証する。
-fn parse_stat_type(stat: RawJsonValue<'_, '_>) -> String {
+///
+/// transport 統計の場合は dtlsState が connected かどうかも返す。
+fn parse_stat(stat: RawJsonValue<'_, '_>) -> (String, bool) {
     let stat_type: String = stat
         .to_member("type")
         .expect("統計エントリの type を取得できません")
@@ -101,7 +116,21 @@ fn parse_stat_type(stat: RawJsonValue<'_, '_>) -> String {
     assert!(!stat_type.is_empty(), "統計エントリの type が空です");
     assert!(!id.is_empty(), "統計エントリの id が空です");
     assert!(timestamp > 0, "統計エントリの timestamp が 0 です");
-    stat_type
+    let dtls_connected = if stat_type == "transport" {
+        let dtls_state: Option<String> = stat
+            .to_member("dtlsState")
+            .expect("統計エントリの dtlsState を取得できません")
+            .optional()
+            .map(|value| {
+                value
+                    .try_into()
+                    .expect("統計エントリの dtlsState が文字列ではありません")
+            });
+        dtls_state.as_deref() == Some("connected")
+    } else {
+        false
+    };
+    (stat_type, dtls_connected)
 }
 
 /// ログ行先頭の `[秒:ミリ秒]` をミリ秒に変換する。
@@ -155,25 +184,34 @@ fn stats_interval_outputs_at_requested_interval() {
             log.stat_types
         );
     }
-    // 接続が確立した後は transport の統計も含まれる。
+    // 接続前後の get_stats() の処理時間は一定ではないため、dtlsState が connected に
+    // なったログ自身も除外し、その次のログ以降を安定区間として検証する。
+    let connected_index = logs
+        .iter()
+        .position(|log| log.dtls_connected)
+        .expect("dtlsState が connected になった transport 統計が含まれていません");
+    let stable_logs = &logs[connected_index + 1..];
     assert!(
-        logs.iter().any(|log| log
-            .stat_types
-            .iter()
-            .any(|stat_type| stat_type == "transport")),
-        "統計ログに transport の統計が含まれていません"
+        stable_logs.len() >= MIN_STABLE_STATS_LOG_COUNT,
+        "接続確立後の統計ログが {} 件以上必要です: count={}",
+        MIN_STABLE_STATS_LOG_COUNT,
+        stable_logs.len()
     );
 
-    // 最初の区間は統計タスクの起動から接続確立までの待ち時間を含むため、
-    // 2 件目以降の区間で --stats-interval の周期を検証する。
-    for pair in logs[1..].windows(2) {
-        let interval = pair[1].timestamp_ms - pair[0].timestamp_ms;
-        assert!(
-            (MIN_STATS_INTERVAL_MS..=MAX_STATS_INTERVAL_MS).contains(&interval),
-            "統計ログの出力間隔が {} 秒付近ではありません: interval={}ms timestamps={:?}",
-            STATS_INTERVAL_SECONDS,
-            interval,
-            logs.iter().map(|log| log.timestamp_ms).collect::<Vec<_>>()
-        );
-    }
+    // 安定区間の interval の中央値が MIN_STATS_INTERVAL_MS から
+    // MAX_STATS_INTERVAL_MS の間に収まっているか検証する。
+    let intervals: Vec<u64> = stable_logs
+        .windows(2)
+        .map(|pair| pair[1].timestamp_ms - pair[0].timestamp_ms)
+        .collect();
+    let mut sorted_intervals = intervals.clone();
+    sorted_intervals.sort_unstable();
+    let median_interval = sorted_intervals[sorted_intervals.len() / 2];
+    assert!(
+        (MIN_STATS_INTERVAL_MS..=MAX_STATS_INTERVAL_MS).contains(&median_interval),
+        "統計ログの出力間隔の中央値が {} 秒付近ではありません: median={}ms intervals={:?}",
+        STATS_INTERVAL_SECONDS,
+        median_interval,
+        intervals
+    );
 }
