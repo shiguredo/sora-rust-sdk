@@ -1,7 +1,7 @@
 # sumomo の io::Error::other を適切なエラー型に置き換える
 
 - Created: 2026-12-12
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-15
 - Branch: feature/refactor-replace-sumomo-io-error-other
 - Polished: {YYYY-MM-DD}
 - Reporter: @melpon
@@ -61,5 +61,5 @@ sumomo では、実際の I/O ではない引数・設定・ビルド機能の�
 2. `examples/sumomo/src/args.rs` の `validate_args` の `io::Error::other` を、引数の不正は `InvalidArgument`、機能の非対応は `Unsupported` に置き換える
 3. `examples/sumomo/src/main.rs` の `build_context_config` / `video_from_codec_type` / `create_video_capturer` の `io::Error::other` を、同じ基準で `InvalidArgument` または `Unsupported` に置き換える
 4. `examples/sumomo/src/fake.rs` の `FakeVideoCapturer::new` の `io::Error::other` を `InvalidArgument` に置き換える
-5. `validate_args` のエラーを `AppError::Io` として match しているテストを、実際に返る variant に合わせて更新する。実際の I/O エラーを検証するテストは `AppError::Io` のまま
+5. `validate_args` や `main.rs` のエラーを `AppError::Io` として match しているテストを、実際に返る variant を検証するように更新する。`fake.rs` の設定値エラーのテストも variant を検証する。`AppError::InvalidArgument` と `AppError::Unsupported` の `Display` を検証するテストを追加する。実際の I/O エラーを検証するテストは `AppError::Io` のまま
 6. `rg "io::Error::other" examples/sumomo/src/` で、実際の I/O 以外の利用が残っていないことを確認する
