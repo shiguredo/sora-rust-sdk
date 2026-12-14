@@ -73,12 +73,6 @@ enum AppEvent {
     OnRemoveTrack(shiguredo_webrtc::RtpReceiver),
 }
 
-/// 終了処理全体に与える application-level timeout。
-///
-/// SDK の既定値である WebSocket close 3 秒と DataChannel close 5 秒の合計を収め、
-/// 接続開始時の 30 秒 timeout より短く local 終了要求を bound する値。
-const CONNECTION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-
 fn add_video_codec_capability(
     context_config: &mut SoraConnectionContextConfig,
     capability: Box<dyn VideoCodecCapability>,
@@ -605,8 +599,6 @@ fn handle_on_remove_track_event(
     rtc_log_info!("Video track removed: track_id={}", track_id);
 }
 
-/// 受信 track の sink を外して callback source を停止する。
-///
 /// connection を構築し、`run()` を別タスクとして開始する。
 ///
 /// 音声キャプチャは run タスク内で開始し、run 完了まで保持する。
@@ -707,31 +699,67 @@ fn build_and_run_connection(
     Ok((handle, run_handle, context))
 }
 
-/// connection を終了する。
+/// `run()` タスクの終了状態。
 ///
-/// `run()` が先に完了している場合は disconnect を送らず、切断理由をログに出力して終了する。
-/// それ以外は disconnect command を送って `run()` の完了を、`deadline` の
-/// 内側で待つ。`run()` は別タスクで動いているため、disconnect を先に await しても
-/// command が処理されて deadlock しない。
-async fn shutdown_connection(
-    handle: SoraConnectionHandle,
-    run_handle: tokio::task::JoinHandle<Result<sora_sdk::DisconnectReason>>,
-    deadline: tokio::time::Instant,
-) -> Result<()> {
+/// [SoraConnection::run] の終了結果と、`run()` の終了を待つ
+/// [tokio::task::JoinHandle] のどちらか一方を保持する。
+enum RunTaskState {
+    /// [tokio::task::JoinHandle] から取得した `run()` の終了結果。
+    Completed(std::result::Result<Result<sora_sdk::DisconnectReason>, tokio::task::JoinError>),
+    /// `run()` の終了を待つ [tokio::task::JoinHandle]。
+    Running(tokio::task::JoinHandle<Result<sora_sdk::DisconnectReason>>),
+}
+
+/// connection の終了処理を行う。
+///
+/// `run()` が実行中なら [SoraConnectionHandle::disconnect] で切断を要求し、
+/// `run()` の終了を待つ。`run()` が切断理由を返して終了した場合は、その理由をログに
+/// 出力する。
+///
+/// # Errors
+///
+/// 切断を要求できない場合、`run()` がエラーまたは panic で終了した場合にエラーを返す。
+async fn shutdown_connection(handle: SoraConnectionHandle, run_task: RunTaskState) -> Result<()> {
+    let mut run_handle = match run_task {
+        RunTaskState::Completed(result) => {
+            let result = result.map_err(|_| AppError::WorkerPanic)?;
+            return finish_run_task(result);
+        }
+        RunTaskState::Running(run_handle) => run_handle,
+    };
+
     if run_handle.is_finished() {
-        let result = run_handle.await.map_err(|_| AppError::WorkerPanic)?;
-        log_disconnect_reason(result?);
-        return Ok(());
+        return join_run_task(&mut run_handle).await;
     }
 
-    tokio::time::timeout_at(deadline, async {
-        handle.disconnect().await?;
-        let result = run_handle.await.map_err(|_| AppError::WorkerPanic)?;
-        log_disconnect_reason(result?);
-        Ok(())
-    })
-    .await
-    .map_err(|_| AppError::ConnectionShutdownTimeout)?
+    handle.disconnect().await?;
+    join_run_task(&mut run_handle).await
+}
+
+/// [SoraConnection::run] の終了を待つ。
+///
+/// `run()` が切断理由を返して終了した場合は、その理由をログに出力する。
+///
+/// # Errors
+///
+/// `run()` がエラーで終了した場合、またはタスクが panic した場合にエラーを返す。
+async fn join_run_task(
+    run_handle: &mut tokio::task::JoinHandle<Result<sora_sdk::DisconnectReason>>,
+) -> Result<()> {
+    let result = run_handle.await.map_err(|_| AppError::WorkerPanic)?;
+    finish_run_task(result)
+}
+
+/// [SoraConnection::run] の終了結果を処理する。
+///
+/// `run()` が `Ok` で終了した場合は切断理由をログに出力する。
+///
+/// # Errors
+///
+/// `run()` が `Err` で終了した場合にそのエラーを返す。
+fn finish_run_task(result: Result<sora_sdk::DisconnectReason>) -> Result<()> {
+    log_disconnect_reason(result?);
+    Ok(())
 }
 
 /// 接続終了の理由をログに出力する。
@@ -769,7 +797,7 @@ fn create_duration_sleep(args: &Args) -> Option<tokio::time::Sleep> {
     })
 }
 
-/// 受信 track の sink を外してから、最初に観測した renderer error を primary として
+/// 受信 track の sink を外してから、最初に観測した renderer error を primary として返す。
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = parse_args(noargs::raw_args())?;
@@ -829,16 +857,20 @@ async fn main() -> Result<()> {
     // いずれかを検出したらループを抜ける。
     let mut renderer_error: Option<AppError> = None;
     let mut frame_count = 0u64;
+    let mut run_result = None;
     loop {
         tokio::select! {
-            _ = &mut run_handle => {
-                // server 起因で run() が先に完了した場合も shutdown_connection が結果を返す。
+            // run() の実行が完了した
+            result = &mut run_handle => {
+                run_result = Some(result);
                 break;
             }
+            // 指定した時間が経過したので終了する
             _ = async { duration_sleep.as_mut().as_pin_mut().expect("BUG: duration_sleep must be Some when this branch is taken").await }, if duration_sleep.is_some() && renderer_error.is_none() => {
                 rtc_log_info!("Specified duration elapsed, disconnecting");
                 break;
             }
+            // 各種イベントの処理
             event = event_rx.recv() => {
                 let Some(event) = event else {
                     // 通常の event channel が閉じた場合は終了処理へ進む
@@ -900,8 +932,11 @@ async fn main() -> Result<()> {
         stats_task.abort();
     }
 
-    let deadline = tokio::time::Instant::now() + CONNECTION_SHUTDOWN_TIMEOUT;
-    let shutdown_result = shutdown_connection(handle, run_handle, deadline).await;
+    let run_task = match run_result {
+        Some(result) => RunTaskState::Completed(result),
+        None => RunTaskState::Running(run_handle),
+    };
+    let shutdown_result = shutdown_connection(handle, run_task).await;
 
     // 受信 track の sink を外して callback source を停止する。
     for entry in tracks.values_mut() {

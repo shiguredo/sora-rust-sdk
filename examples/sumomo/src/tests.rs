@@ -1323,18 +1323,14 @@ async fn shutdown_connection_converts_task_panic_to_worker_panic() {
         tokio::task::yield_now().await;
     }
 
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
-    let result = shutdown_connection(handle, run_handle, deadline).await;
+    let result = shutdown_connection(handle, RunTaskState::Running(run_handle)).await;
     assert!(matches!(result, Err(AppError::WorkerPanic)));
 }
 
-/// 実 connection を build し、run を開始しない状態で shutdown_connection が
-/// application deadline で timeout することを検証する。
-///
-/// `disconnect()` は run() が command を処理して初めて ack を返すため、
-/// run を開始しないと ack が返らず timeout する。
+/// `tokio::select!` で完了まで poll した `JoinHandle` の結果を `Completed` として渡すと、
+/// `shutdown_connection` が panic せずに `Ok` を返すことを検証する。
 #[tokio::test]
-async fn shutdown_connection_times_out() {
+async fn shutdown_connection_uses_completed_ok_result() {
     let context = SoraConnectionContext::new().expect("context の作成に失敗しました");
     let (event_tx, _event_rx) = mpsc::unbounded_channel::<AppEvent>();
     let builder = SoraConnection::builder(
@@ -1345,21 +1341,79 @@ async fn shutdown_connection_times_out() {
         AppEventHandler { event_tx },
     );
     let (connection, handle) = builder.build().expect("connection の build に失敗しました");
-
-    // run() を開始せず、完了しない run_handle を渡す。
-    // connection を保持したまま (drop しない) なので command channel は開いたまま。
-    // run() が command_rx を poll しないため disconnect の ack が返らず timeout する。
-    // 到達しない Ok の値は、run_handle の出力型を `Result<DisconnectReason, AppError>` に
-    // 合わせるためだけに必要。
-    let run_handle = tokio::spawn(async {
-        std::future::pending::<()>().await;
-        Ok::<sora_sdk::DisconnectReason, AppError>(sora_sdk::DisconnectReason::ClientDisconnect)
-    });
     let _keep_connection = connection;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
-    let result = shutdown_connection(handle, run_handle, deadline).await;
-    assert!(matches!(result, Err(AppError::ConnectionShutdownTimeout)));
+    // main ループと同じく、select の分岐で JoinHandle を完了まで poll する。
+    let mut run_handle = tokio::spawn(async {
+        Ok::<sora_sdk::DisconnectReason, AppError>(sora_sdk::DisconnectReason::ClientDisconnect)
+    });
+    let completed = tokio::select! {
+        result = &mut run_handle => result,
+    };
+
+    let result = shutdown_connection(handle, RunTaskState::Completed(completed)).await;
+    assert!(result.is_ok());
+}
+
+/// `tokio::select!` で完了まで poll した `JoinHandle` が `Err` を返した場合も、
+/// `shutdown_connection` が panic せずにそのエラーを返すことを検証する。
+#[tokio::test]
+async fn shutdown_connection_uses_completed_error_result() {
+    let context = SoraConnectionContext::new().expect("context の作成に失敗しました");
+    let (event_tx, _event_rx) = mpsc::unbounded_channel::<AppEvent>();
+    let builder = SoraConnection::builder(
+        context,
+        vec!["wss://127.0.0.1:1/signaling".to_string()],
+        "test-channel".to_string(),
+        Role::RecvOnly,
+        AppEventHandler { event_tx },
+    );
+    let (connection, handle) = builder.build().expect("connection の build に失敗しました");
+    let _keep_connection = connection;
+
+    // main ループと同じく、select の分岐で JoinHandle を完了まで poll する。
+    let mut run_handle = tokio::spawn(async {
+        Err::<sora_sdk::DisconnectReason, AppError>(AppError::Io(std::io::Error::other(
+            "completed run task failed",
+        )))
+    });
+    let completed = tokio::select! {
+        result = &mut run_handle => result,
+    };
+
+    let result = shutdown_connection(handle, RunTaskState::Completed(completed)).await;
+    match result {
+        Err(AppError::Io(err)) => assert_eq!(err.to_string(), "completed run task failed"),
+        other => panic!("run タスクのエラーが返るはずです: {other:?}"),
+    }
+}
+
+/// `tokio::select!` で完了まで poll した `run()` タスクが panic した場合も、
+/// `shutdown_connection` が panic せずに `WorkerPanic` を返すことを検証する。
+#[tokio::test]
+async fn shutdown_connection_uses_completed_panic_result() {
+    let context = SoraConnectionContext::new().expect("context の作成に失敗しました");
+    let (event_tx, _event_rx) = mpsc::unbounded_channel::<AppEvent>();
+    let builder = SoraConnection::builder(
+        context,
+        vec!["wss://127.0.0.1:1/signaling".to_string()],
+        "test-channel".to_string(),
+        Role::RecvOnly,
+        AppEventHandler { event_tx },
+    );
+    let (connection, handle) = builder.build().expect("connection の build に失敗しました");
+    let _keep_connection = connection;
+
+    // main ループと同じく、select の分岐で JoinHandle を完了まで poll する。
+    let mut run_handle = tokio::spawn(async {
+        panic!("intentional panic for test");
+    });
+    let completed = tokio::select! {
+        result = &mut run_handle => result,
+    };
+
+    let result = shutdown_connection(handle, RunTaskState::Completed(completed)).await;
+    assert!(matches!(result, Err(AppError::WorkerPanic)));
 }
 
 /// イベントチャネルは unbounded であり、旧 bounded channel の容量 32 を超える

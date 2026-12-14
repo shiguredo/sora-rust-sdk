@@ -22,6 +22,9 @@
 - [ADD] `LibcameraVideoCapturerBuilder` に `fps` を追加する
   - libcamera のフレームレートを指定できるようになる
   - @melpon
+- [FIX] sumomo が接続の早期終了時に panic するのを修正する
+  - `run()` が `--duration` の経過より先に終了した場合も、`run()` の結果でプロセスを終了する
+  - @melpon
 
 ## 2026.4.0
 
