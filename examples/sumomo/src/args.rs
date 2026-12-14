@@ -1,10 +1,9 @@
 use std::collections::HashSet;
-use std::io;
 
 use shiguredo_webrtc::{DegradationPreference, VideoCodecType};
 use sora_sdk::Role;
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 
 /// 映像キャプチャーの解像度。
 ///
@@ -629,17 +628,17 @@ pub(crate) fn parse_args(mut args: noargs::RawArgs) -> Result<Args> {
 pub(crate) fn validate_args(args: &Args) -> Result<()> {
     // client certificate と private key は両方指定または両方未指定のみ許可する。
     if args.client_cert.is_some() != args.client_key.is_some() {
-        return Err(
-            io::Error::other("--client-cert and --client-key must be specified together").into(),
-        );
+        return Err(AppError::InvalidArgument(
+            "--client-cert and --client-key must be specified together".to_string(),
+        ));
     }
 
     // --input-mp4 を指定した場合は MP4 ファイルの実際のコーデックをシグナリング時に
     // 渡すようになっているため、--video-codec-type と併用することはできない。
     if args.input_mp4.is_some() && args.video_codec_type.is_some() {
-        return Err(
-            io::Error::other("--input-mp4 and --video-codec-type cannot be used together").into(),
-        );
+        return Err(AppError::InvalidArgument(
+            "--input-mp4 and --video-codec-type cannot be used together".to_string(),
+        ));
     }
 
     // OpenH264 は実装選択とライブラリパスがセットで必要。
@@ -647,39 +646,40 @@ pub(crate) fn validate_args(args: &Args) -> Result<()> {
         .video_codec_implementation
         .contains(VideoCodecImplementationSelection::Openh264);
     if openh264_selected && args.openh264_path.is_none() {
-        return Err(io::Error::other(
-            "--video-codec-implementation openh264 requires --openh264-path",
-        )
-        .into());
+        return Err(AppError::InvalidArgument(
+            "--video-codec-implementation openh264 requires --openh264-path".to_string(),
+        ));
     }
     if !openh264_selected && args.openh264_path.is_some() {
-        return Err(io::Error::other(
-            "--openh264-path requires --video-codec-implementation to include openh264",
-        )
-        .into());
+        return Err(AppError::InvalidArgument(
+            "--openh264-path requires --video-codec-implementation to include openh264".to_string(),
+        ));
     }
 
     if !args.use_libcamera && !args.libcamera_controls.is_empty() {
-        return Err(io::Error::other("--libcamera-control requires --libcamera").into());
+        return Err(AppError::InvalidArgument(
+            "--libcamera-control requires --libcamera".to_string(),
+        ));
     }
     if args.use_libcamera_native && !args.use_libcamera {
-        return Err(io::Error::other("--libcamera-native requires --libcamera").into());
+        return Err(AppError::InvalidArgument(
+            "--libcamera-native requires --libcamera".to_string(),
+        ));
     }
 
     #[cfg(not(feature = "libcamera"))]
     if args.use_libcamera {
-        return Err(io::Error::other(
-            "libcamera is not enabled in this build. Rebuild sumomo with --features libcamera",
-        )
-        .into());
+        return Err(AppError::Unsupported(
+            "libcamera is not enabled in this build. Rebuild sumomo with --features libcamera"
+                .to_string(),
+        ));
     }
 
     #[cfg(feature = "media-device")]
     if args.use_libcamera && args.video_input_device.is_some() {
-        return Err(io::Error::other(
-            "--libcamera and --video-input-device cannot be used together",
-        )
-        .into());
+        return Err(AppError::InvalidArgument(
+            "--libcamera and --video-input-device cannot be used together".to_string(),
+        ));
     }
 
     #[cfg(not(feature = "amf"))]
@@ -687,10 +687,9 @@ pub(crate) fn validate_args(args: &Args) -> Result<()> {
         .video_codec_implementation
         .contains(VideoCodecImplementationSelection::Amf)
     {
-        return Err(io::Error::other(
-            "AMF is not enabled in this build. Rebuild sumomo with --features amf",
-        )
-        .into());
+        return Err(AppError::Unsupported(
+            "AMF is not enabled in this build. Rebuild sumomo with --features amf".to_string(),
+        ));
     }
 
     #[cfg(not(feature = "nvcodec"))]
@@ -698,10 +697,10 @@ pub(crate) fn validate_args(args: &Args) -> Result<()> {
         .video_codec_implementation
         .contains(VideoCodecImplementationSelection::Nvcodec)
     {
-        return Err(io::Error::other(
-            "NVCodec is not enabled in this build. Rebuild sumomo with --features nvcodec",
-        )
-        .into());
+        return Err(AppError::Unsupported(
+            "NVCodec is not enabled in this build. Rebuild sumomo with --features nvcodec"
+                .to_string(),
+        ));
     }
 
     #[cfg(not(feature = "vpl"))]
@@ -709,10 +708,9 @@ pub(crate) fn validate_args(args: &Args) -> Result<()> {
         .video_codec_implementation
         .contains(VideoCodecImplementationSelection::Vpl)
     {
-        return Err(io::Error::other(
-            "VPL is not enabled in this build. Rebuild sumomo with --features vpl",
-        )
-        .into());
+        return Err(AppError::Unsupported(
+            "VPL is not enabled in this build. Rebuild sumomo with --features vpl".to_string(),
+        ));
     }
 
     #[cfg(not(feature = "v4l2"))]
@@ -720,10 +718,9 @@ pub(crate) fn validate_args(args: &Args) -> Result<()> {
         .video_codec_implementation
         .contains(VideoCodecImplementationSelection::V4l2)
     {
-        return Err(io::Error::other(
-            "V4L2 is not enabled in this build. Rebuild sumomo with --features v4l2",
-        )
-        .into());
+        return Err(AppError::Unsupported(
+            "V4L2 is not enabled in this build. Rebuild sumomo with --features v4l2".to_string(),
+        ));
     }
 
     Ok(())

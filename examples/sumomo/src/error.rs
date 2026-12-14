@@ -8,8 +8,13 @@ pub(crate) enum AppError {
     Audio(shiguredo_audio_device::Error),
     #[cfg(feature = "raw-player")]
     RawPlayer(raw_player::error::Error),
+    /// 実際の I/O 操作が失敗した。
     Io(std::io::Error),
     Pem(rustls_pki_types::pem::Error),
+    /// 引数の値や組み合わせ、または設定値が不正である。
+    InvalidArgument(String),
+    /// 要求された機能、デバイス、またはコーデックが利用できない。
+    Unsupported(String),
     /// ANSI レンダラーの描画処理が失敗した。
     Ansi(String),
     /// raw-player のワーカースレッドまたは run タスクが panic した。
@@ -29,6 +34,10 @@ impl std::fmt::Display for AppError {
             AppError::RawPlayer(err) => write!(f, "AppError::RawPlayer: {err}"),
             AppError::Io(err) => write!(f, "AppError::Io: {err}"),
             AppError::Pem(err) => write!(f, "AppError::Pem: {err}"),
+            AppError::InvalidArgument(message) => {
+                write!(f, "AppError::InvalidArgument: {message}")
+            }
+            AppError::Unsupported(message) => write!(f, "AppError::Unsupported: {message}"),
             AppError::Ansi(message) => write!(f, "AppError::Ansi: {message}"),
             AppError::WorkerPanic => write!(f, "AppError::WorkerPanic"),
         }

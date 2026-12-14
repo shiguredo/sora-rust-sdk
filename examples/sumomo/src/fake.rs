@@ -1,4 +1,3 @@
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -8,7 +7,7 @@ use shiguredo_webrtc::{
     VideoTrackSource,
 };
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 
 /// u32 のスライスを読み取り専用の u8 スライスとして扱う。
 fn u32_slice_as_u8_slice(data: &[u32]) -> &[u8] {
@@ -55,11 +54,10 @@ impl FakeVideoCapturer {
     pub(crate) fn new(config: FakeVideoCapturerConfig) -> Result<Self> {
         // 0 以下の値ではフレームを生成できないため、呼び出し元の設定ミスとして扱う。
         if config.width <= 0 || config.height <= 0 || config.fps <= 0 {
-            return Err(io::Error::other(format!(
+            return Err(AppError::InvalidArgument(format!(
                 "invalid fake video capturer config: width={} height={} fps={}",
                 config.width, config.height, config.fps
-            ))
-            .into());
+            )));
         }
         let width = config.width;
         let height = config.height;
@@ -226,10 +224,13 @@ mod tests {
             (640, 480, -1),
         ] {
             let result = FakeVideoCapturer::new(FakeVideoCapturerConfig::new(width, height, fps));
-            assert!(
-                result.is_err(),
-                "width={width} height={height} fps={fps} は失敗するはずです"
-            );
+            match result {
+                Err(AppError::InvalidArgument(_)) => {}
+                Err(other) => panic!(
+                    "width={width} height={height} fps={fps} は AppError::InvalidArgument で失敗するはずです: {other:?}"
+                ),
+                Ok(_) => panic!("width={width} height={height} fps={fps} は失敗するはずです"),
+            }
         }
     }
 }
