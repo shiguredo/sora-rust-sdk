@@ -1,7 +1,7 @@
 # sumomo が接続の早期終了時に panic するのを修正する
 
 - Created: 2026-12-11
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-14
 - Branch: feature/fix-sumomo-early-termination-panic
 - Polished: 2026-12-12
 
@@ -58,8 +58,9 @@ TCP 接続が拒否されて run タスクが即座に終了するため、`--du
 
 ## 解決方法
 
-1. `shutdown_connection` のシグネチャを変更し、`JoinHandle` と完了済みの結果のどちらか一方だけを表す enum を受け取るようにする
+1. `shutdown_connection` のシグネチャを変更し、`JoinHandle` と完了済みの結果のどちらか一方だけを表す `RunTaskState` を受け取るようにする
 2. `examples/sumomo/src/main.rs` の main ループで `run_handle` の結果を `Option` で保持し、ループを抜けたら `Some` なら `Completed`、`None` なら `Running` を組み立てて `shutdown_connection` に渡す
-3. `examples/sumomo/src/tests.rs` の `shutdown_connection` のテストを新しいシグネチャに合わせ、select で完了させた `JoinHandle` の結果を `Completed` として渡し、panic せずに結果を返すケースを追加する
-4. 再現手順を実行して panic しないことを確認する
-5. `CHANGES.md` を更新する
+3. `examples/sumomo/src/tests.rs` の `shutdown_connection` のテストを新しいシグネチャに合わせ、select で完了させた `JoinHandle` について `Ok` / `Err` / panic の各結果を `Completed` として渡すケースを追加する
+4. 終了処理のアプリケーション側タイムアウトを削除し、切断要求後は SDK の切断処理が完了するまで `run()` の終了を待つようにする。`CONNECTION_SHUTDOWN_TIMEOUT`、`AppError::ConnectionShutdownTimeout`、タイムアウトのテストを削除する
+5. 再現手順を実行して panic しないことを確認する
+6. `CHANGES.md` を更新する
