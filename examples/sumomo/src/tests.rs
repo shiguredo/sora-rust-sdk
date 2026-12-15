@@ -232,6 +232,10 @@ fn validate_args_rejects_mp4_with_video_codec_type() {
     let args =
         crate::args::parse_args(raw_args).expect("MP4 と codec type のパースは成功するはずです");
     let err = validate_args(&args).expect_err("MP4 と codec type の併用は失敗するはずです");
+    assert!(
+        matches!(&err, AppError::InvalidArgument(_)),
+        "AppError::InvalidArgument が返るはずです: {err:?}"
+    );
     let message = err.to_string();
     assert!(
         message.contains("--input-mp4 and --video-codec-type cannot be used together"),
@@ -273,6 +277,10 @@ fn video_from_codec_type_builds_codec_specific_video() {
 fn video_from_codec_type_rejects_unknown_codec() {
     let err = video_from_codec_type(shiguredo_webrtc::VideoCodecType::Generic, None, None)
         .expect_err("Generic はエラーになるはずです");
+    assert!(
+        matches!(&err, AppError::Unsupported(_)),
+        "AppError::Unsupported が返るはずです: {err:?}"
+    );
     let message = err.to_string();
     assert!(
         message.contains("unsupported video codec type"),
@@ -280,6 +288,10 @@ fn video_from_codec_type_rejects_unknown_codec() {
     );
     let err = video_from_codec_type(shiguredo_webrtc::VideoCodecType::Unknown(0), None, None)
         .expect_err("Unknown はエラーになるはずです");
+    assert!(
+        matches!(&err, AppError::Unsupported(_)),
+        "AppError::Unsupported が返るはずです: {err:?}"
+    );
     let message = err.to_string();
     assert!(
         message.contains("unsupported video codec type"),
@@ -735,13 +747,13 @@ fn validate_args_rejects_client_cert_without_client_key() {
     // エラーが期待メッセージと完全一致することを検証する。
     // 完全一致なので、certificate の内容 (CERT-SECRET-DATA) がエラーに含まれないことも保証される。
     args.client_cert = Some("CERT-SECRET-DATA".to_string());
-    let err = match validate_args(&args) {
-        Err(AppError::Io(err)) => err,
-        Err(other) => panic!("AppError::Io が返るはずです: {other:?}"),
+    let message = match validate_args(&args) {
+        Err(AppError::InvalidArgument(message)) => message,
+        Err(other) => panic!("AppError::InvalidArgument が返るはずです: {other:?}"),
         Ok(_) => panic!("certificate 単独指定は失敗するはずです"),
     };
     assert_eq!(
-        err.to_string(),
+        message,
         "--client-cert and --client-key must be specified together"
     );
 }
@@ -752,13 +764,13 @@ fn validate_args_rejects_client_key_without_client_cert() {
     // エラーが期待メッセージと完全一致することを検証する。
     // 完全一致なので、private key の内容 (KEY-SECRET-DATA) がエラーに含まれないことも保証される。
     args.client_key = Some("KEY-SECRET-DATA".to_string());
-    let err = match validate_args(&args) {
-        Err(AppError::Io(err)) => err,
-        Err(other) => panic!("AppError::Io が返るはずです: {other:?}"),
+    let message = match validate_args(&args) {
+        Err(AppError::InvalidArgument(message)) => message,
+        Err(other) => panic!("AppError::InvalidArgument が返るはずです: {other:?}"),
         Ok(_) => panic!("private key 単独指定は失敗するはずです"),
     };
     assert_eq!(
-        err.to_string(),
+        message,
         "--client-cert and --client-key must be specified together"
     );
 }
@@ -816,6 +828,10 @@ fn validate_args_rejects_openh264_without_path() {
     );
     let err = validate_args(&args).expect_err("openh264 パスが無い場合は失敗するはずです");
     assert!(
+        matches!(&err, AppError::InvalidArgument(_)),
+        "AppError::InvalidArgument が返るはずです: {err:?}"
+    );
+    assert!(
         err.to_string()
             .contains("--video-codec-implementation openh264 requires --openh264-path")
     );
@@ -831,6 +847,10 @@ fn validate_args_rejects_openh264_path_without_openh264() {
     );
     let err = validate_args(&args).expect_err("予期しない openh264 パスは失敗するはずです");
     assert!(
+        matches!(&err, AppError::InvalidArgument(_)),
+        "AppError::InvalidArgument が返るはずです: {err:?}"
+    );
+    assert!(
         err.to_string()
             .contains("--openh264-path requires --video-codec-implementation to include openh264")
     );
@@ -844,6 +864,10 @@ fn validate_args_rejects_openh264_path_with_auto() {
     );
     let err = validate_args(&args).expect_err("auto と openh264 パスの併用は失敗するはずです");
     assert!(
+        matches!(&err, AppError::InvalidArgument(_)),
+        "AppError::InvalidArgument が返るはずです: {err:?}"
+    );
+    assert!(
         err.to_string()
             .contains("--openh264-path requires --video-codec-implementation to include openh264")
     );
@@ -856,6 +880,10 @@ fn validate_args_rejects_libcamera_control_without_libcamera() {
     let err = validate_args(&args)
         .expect_err("libcamera なしの libcamera コントロールは失敗するはずです");
     assert!(
+        matches!(&err, AppError::InvalidArgument(_)),
+        "AppError::InvalidArgument が返るはずです: {err:?}"
+    );
+    assert!(
         err.to_string()
             .contains("--libcamera-control requires --libcamera")
     );
@@ -866,6 +894,10 @@ fn validate_args_rejects_libcamera_native_without_libcamera() {
     let mut args = test_args(VideoCodecImplementationSelections::Auto, None);
     args.use_libcamera_native = true;
     let err = validate_args(&args).expect_err("libcamera-native 単独指定は失敗する必要があります");
+    assert!(
+        matches!(&err, AppError::InvalidArgument(_)),
+        "AppError::InvalidArgument が返るはずです: {err:?}"
+    );
     assert!(
         err.to_string()
             .contains("--libcamera-native requires --libcamera")
@@ -893,6 +925,10 @@ fn validate_args_rejects_libcamera_with_video_input_device() {
     let err =
         validate_args(&args).expect_err("libcamera と video-input-device の併用は失敗するはずです");
     assert!(
+        matches!(&err, AppError::InvalidArgument(_)),
+        "AppError::InvalidArgument が返るはずです: {err:?}"
+    );
+    assert!(
         err.to_string()
             .contains("--libcamera and --video-input-device cannot be used together")
     );
@@ -904,6 +940,10 @@ fn validate_args_rejects_libcamera_when_feature_is_disabled() {
     let mut args = test_args(VideoCodecImplementationSelections::Auto, None);
     args.use_libcamera = true;
     let err = validate_args(&args).expect_err("機能が無効な場合は libcamera は失敗するはずです");
+    assert!(
+        matches!(&err, AppError::Unsupported(_)),
+        "AppError::Unsupported が返るはずです: {err:?}"
+    );
     assert!(err.to_string().contains(
         "libcamera is not enabled in this build. Rebuild sumomo with --features libcamera"
     ));
@@ -918,6 +958,10 @@ fn validate_args_rejects_vpl_when_feature_is_disabled() {
     );
     let err = validate_args(&args).expect_err("機能が無効な場合は vpl は失敗するはずです");
     assert!(
+        matches!(&err, AppError::Unsupported(_)),
+        "AppError::Unsupported が返るはずです: {err:?}"
+    );
+    assert!(
         err.to_string()
             .contains("VPL is not enabled in this build. Rebuild sumomo with --features vpl")
     );
@@ -931,6 +975,10 @@ fn validate_args_rejects_v4l2_when_feature_is_disabled() {
         None,
     );
     let err = validate_args(&args).expect_err("機能が無効な場合は v4l2 は失敗するはずです");
+    assert!(
+        matches!(&err, AppError::Unsupported(_)),
+        "AppError::Unsupported が返るはずです: {err:?}"
+    );
     assert!(
         err.to_string()
             .contains("V4L2 is not enabled in this build. Rebuild sumomo with --features v4l2")
@@ -1254,12 +1302,13 @@ fn build_context_config_rejects_internal_apple_on_unsupported_platform() {
     );
     match result {
         Ok(_) => panic!("internal-apple はサポート外のプラットフォームでは失敗するはずです"),
-        Err(err) => {
+        Err(AppError::Unsupported(message)) => {
             assert!(
-                err.to_string()
-                    .contains("internal-apple is not supported on this platform")
+                message.contains("internal-apple is not supported on this platform"),
+                "エラーメッセージが期待と異なります: {message}"
             );
         }
+        Err(other) => panic!("AppError::Unsupported が返るはずです: {other:?}"),
     }
 }
 
@@ -1514,4 +1563,17 @@ fn write_ansi_output_fails_on_readonly_file() {
         std::fs::set_permissions(&path, perms).expect("読み取り専用属性の解除に失敗しました");
     }
     std::fs::remove_file(&path).expect("一時ファイルの削除に失敗しました");
+}
+
+#[test]
+fn app_error_display_includes_variant_name_and_message() {
+    // エラー表示は variant 名とメッセージを連結した形式になる。
+    assert_eq!(
+        AppError::InvalidArgument("invalid option".to_string()).to_string(),
+        "AppError::InvalidArgument: invalid option"
+    );
+    assert_eq!(
+        AppError::Unsupported("feature is not enabled".to_string()).to_string(),
+        "AppError::Unsupported: feature is not enabled"
+    );
 }

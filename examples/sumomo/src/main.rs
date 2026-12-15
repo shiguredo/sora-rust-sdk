@@ -15,7 +15,6 @@ mod video_codec_list;
 mod video_device;
 
 use std::collections::HashMap;
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -116,8 +115,9 @@ fn build_context_config(
                         {
                             let capability =
                                 InternalAppleVideoCodecCapability::new().ok_or_else(|| {
-                                    io::Error::other(
-                                        "internal-apple is not available on this device",
+                                    AppError::Unsupported(
+                                        "internal-apple is not available on this device"
+                                            .to_string(),
                                     )
                                 })?;
                             let capability: Box<dyn VideoCodecCapability> = Box::new(capability);
@@ -125,10 +125,9 @@ fn build_context_config(
                         }
                         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
                         {
-                            return Err(io::Error::other(
-                                "internal-apple is not supported on this platform",
-                            )
-                            .into());
+                            return Err(AppError::Unsupported(
+                                "internal-apple is not supported on this platform".to_string(),
+                            ));
                         }
                     }
                     VideoCodecImplementationSelection::Amf => {
@@ -140,10 +139,10 @@ fn build_context_config(
                         }
                         #[cfg(not(feature = "amf"))]
                         {
-                            return Err(io::Error::other(
-                                "AMF is not enabled in this build. Rebuild sumomo with --features amf",
-                            )
-                            .into());
+                            return Err(AppError::Unsupported(
+                                "AMF is not enabled in this build. Rebuild sumomo with --features amf"
+                                    .to_string(),
+                            ));
                         }
                     }
                     VideoCodecImplementationSelection::Nvcodec => {
@@ -155,10 +154,10 @@ fn build_context_config(
                         }
                         #[cfg(not(feature = "nvcodec"))]
                         {
-                            return Err(io::Error::other(
-                                "NVCodec is not enabled in this build. Rebuild sumomo with --features nvcodec",
-                            )
-                            .into());
+                            return Err(AppError::Unsupported(
+                                "NVCodec is not enabled in this build. Rebuild sumomo with --features nvcodec"
+                                    .to_string(),
+                            ));
                         }
                     }
                     VideoCodecImplementationSelection::Vpl => {
@@ -170,10 +169,10 @@ fn build_context_config(
                         }
                         #[cfg(not(feature = "vpl"))]
                         {
-                            return Err(io::Error::other(
-                                "VPL is not enabled in this build. Rebuild sumomo with --features vpl",
-                            )
-                            .into());
+                            return Err(AppError::Unsupported(
+                                "VPL is not enabled in this build. Rebuild sumomo with --features vpl"
+                                    .to_string(),
+                            ));
                         }
                     }
                     VideoCodecImplementationSelection::V4l2 => {
@@ -185,16 +184,17 @@ fn build_context_config(
                         }
                         #[cfg(not(feature = "v4l2"))]
                         {
-                            return Err(io::Error::other(
-                                "V4L2 is not enabled in this build. Rebuild sumomo with --features v4l2",
-                            )
-                            .into());
+                            return Err(AppError::Unsupported(
+                                "V4L2 is not enabled in this build. Rebuild sumomo with --features v4l2"
+                                    .to_string(),
+                            ));
                         }
                     }
                     VideoCodecImplementationSelection::Openh264 => {
                         let path = openh264_path.ok_or_else(|| {
-                            io::Error::other(
-                                "--video-codec-implementation openh264 requires --openh264-path",
+                            AppError::InvalidArgument(
+                                "--video-codec-implementation openh264 requires --openh264-path"
+                                    .to_string(),
                             )
                         })?;
                         let openh264_capability: Box<dyn VideoCodecCapability> =
@@ -303,9 +303,9 @@ fn video_from_codec_type(
         VideoCodecType::Av1 => Ok(sora_sdk::Video::new_av1(bit_rate, None)),
         VideoCodecType::H264 => Ok(sora_sdk::Video::new_h264(bit_rate, h264_params)),
         VideoCodecType::H265 => Ok(sora_sdk::Video::new_h265(bit_rate, None)),
-        VideoCodecType::Generic | VideoCodecType::Unknown(_) => {
-            Err(io::Error::other(format!("unsupported video codec type: {codec_type:?}")).into())
-        }
+        VideoCodecType::Generic | VideoCodecType::Unknown(_) => Err(AppError::Unsupported(
+            format!("unsupported video codec type: {codec_type:?}"),
+        )),
     }
 }
 
@@ -476,10 +476,10 @@ fn create_video_capturer(
     #[cfg(not(feature = "libcamera"))]
     {
         if args.use_libcamera {
-            return Err(io::Error::other(
-                "libcamera is not enabled in this build. Rebuild sumomo with --features libcamera",
-            )
-            .into());
+            return Err(AppError::Unsupported(
+                "libcamera is not enabled in this build. Rebuild sumomo with --features libcamera"
+                    .to_string(),
+            ));
         }
     }
 
