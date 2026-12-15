@@ -18,7 +18,11 @@ use nojson::{RawJson, RawJsonValue};
 const SUMOMO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 統計出力を観測する接続時間 (秒)。
-const STATS_DURATION_SECONDS: u64 = 8;
+///
+/// dtlsState が connected になるまでの時間は実行環境に依存し、CI では数秒かかることがある。
+/// 接続確立後も `MIN_STABLE_STATS_LOG_COUNT` 件の統計ログを観測できるよう、
+/// 接続確立までの遅れを吸収できる値にする。
+const STATS_DURATION_SECONDS: u64 = 12;
 
 /// `--stats-interval` に指定する間隔 (秒)。
 const STATS_INTERVAL_SECONDS: u64 = 1;
@@ -37,6 +41,9 @@ const MAX_STATS_INTERVAL_MS: u64 = 1200;
 const MIN_STATS_LOG_COUNT: usize = STATS_DURATION_SECONDS as usize - 1;
 
 /// 接続確立後に interval を検証する統計ログの最小件数。
+///
+/// 接続確立後のログは `STATS_DURATION_SECONDS` から接続確立までの秒数を引いた件数に
+/// なるため、接続の確立が数秒遅れても確保できる件数にする。
 const MIN_STABLE_STATS_LOG_COUNT: usize = 4;
 
 /// `sumomo stats:` 行から抽出した統計ログ。
@@ -193,9 +200,11 @@ fn stats_interval_outputs_at_requested_interval() {
     let stable_logs = &logs[connected_index + 1..];
     assert!(
         stable_logs.len() >= MIN_STABLE_STATS_LOG_COUNT,
-        "接続確立後の統計ログが {} 件以上必要です: count={}",
+        "接続確立後の統計ログが {} 件以上必要です: count={} connected_index={} total={}",
         MIN_STABLE_STATS_LOG_COUNT,
-        stable_logs.len()
+        stable_logs.len(),
+        connected_index,
+        logs.len()
     );
 
     // 安定区間の interval の中央値が MIN_STATS_INTERVAL_MS から
