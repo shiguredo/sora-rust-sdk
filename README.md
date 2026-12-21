@@ -94,13 +94,15 @@ multi-thread ランタイムを使用する場合は、利用側で tokio の `r
 映像・音声を送受信する例です。
 
 ```rust
-use sora_sdk::{Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler};
+use sora_sdk::{
+    JsonString, Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler,
+};
 
 struct MyEventHandler;
 
 impl SoraConnectionEventHandler for MyEventHandler {
-    fn on_notify(&mut self, text: &str) {
-        println!("notify: {text}");
+    fn on_notify(&mut self, message: &JsonString) {
+        println!("notify: {message}");
     }
     fn on_track(&mut self, transceiver: shiguredo_webrtc::RtpTransceiver) {
         println!("track added: {:?}", transceiver.receiver().track().id());
@@ -148,13 +150,15 @@ async fn main() -> Result<(), sora_sdk::Error> {
 映像・音声を送信する例です。
 
 ```rust
-use sora_sdk::{Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler};
+use sora_sdk::{
+    JsonString, Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler,
+};
 
 struct MyEventHandler;
 
 impl SoraConnectionEventHandler for MyEventHandler {
-    fn on_notify(&mut self, text: &str) {
-        println!("notify: {text}");
+    fn on_notify(&mut self, message: &JsonString) {
+        println!("notify: {message}");
     }
 }
 
@@ -191,13 +195,15 @@ async fn main() -> Result<(), sora_sdk::Error> {
 映像・音声を受信する例です。
 
 ```rust
-use sora_sdk::{Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler};
+use sora_sdk::{
+    JsonString, Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler,
+};
 
 struct MyEventHandler;
 
 impl SoraConnectionEventHandler for MyEventHandler {
-    fn on_notify(&mut self, text: &str) {
-        println!("notify: {text}");
+    fn on_notify(&mut self, message: &JsonString) {
+        println!("notify: {message}");
     }
 }
 
@@ -231,11 +237,11 @@ struct MyEventHandler;
 
 impl SoraConnectionEventHandler for MyEventHandler {
     // 必要なメソッドのみオーバーライドする
-    fn on_notify(&mut self, text: &str) { /* notify メッセージ受信時 */ }
-    fn on_push(&mut self, text: &str) { /* push メッセージ受信時 */ }
+    fn on_notify(&mut self, message: &JsonString) { /* notify メッセージ受信時 */ }
+    fn on_push(&mut self, message: &JsonString) { /* push メッセージ受信時 */ }
     fn on_track(&mut self, transceiver: RtpTransceiver) { /* トラック追加時 */ }
     fn on_remove_track(&mut self, receiver: RtpReceiver) { /* トラック削除時 */ }
-    fn on_switched(&mut self) { /* DataChannel に切り替わった時 */ }
+    fn on_switched(&mut self, message: &JsonString) { /* switched メッセージ受信時 */ }
     fn on_websocket_close(&mut self, code: Option<u16>, reason: &str) { /* WebSocket 切断時 */ }
     fn on_message(&mut self, label: &str, data: &[u8]) { /* メッセージ受信時 */ }
     fn on_data_channel(&mut self, label: &str) { /* DataChannel 作成時 */ }

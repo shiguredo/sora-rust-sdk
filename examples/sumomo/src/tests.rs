@@ -1,6 +1,6 @@
 use super::*;
 use shiguredo_webrtc::DegradationPreference;
-use sora_sdk::{CodecDirection, Role};
+use sora_sdk::{CodecDirection, JsonString, Role};
 
 /// fixture MP4 から一時ファイル経由で `Mp4SampleReader` を作る。
 ///
@@ -1480,10 +1480,16 @@ async fn event_channel_delivers_all_burst_events() {
     let notify_count = 64;
     let push_count = 64;
     for i in 0..notify_count {
-        handler.on_notify(&format!("notify-{i}"));
+        let message: JsonString = format!(r#"{{"type":"notify","id":{i}}}"#)
+            .parse()
+            .expect("notify メッセージの JsonString パースに失敗しました");
+        handler.on_notify(&message);
     }
     for i in 0..push_count {
-        handler.on_push(&format!("push-{i}"));
+        let message: JsonString = format!(r#"{{"type":"push","id":{i}}}"#)
+            .parse()
+            .expect("push メッセージの JsonString パースに失敗しました");
+        handler.on_push(&message);
     }
     drop(handler);
 
@@ -1511,14 +1517,14 @@ async fn event_channel_delivers_all_burst_events() {
     for (i, text) in received_notify.iter().enumerate() {
         assert_eq!(
             text,
-            &format!("notify-{i}"),
+            &format!(r#"{{"type":"notify","id":{i}}}"#),
             "Notify イベントの順序が壊れています"
         );
     }
     for (i, text) in received_push.iter().enumerate() {
         assert_eq!(
             text,
-            &format!("push-{i}"),
+            &format!(r#"{{"type":"push","id":{i}}}"#),
             "Push イベントの順序が壊れています"
         );
     }

@@ -1600,7 +1600,7 @@ impl SoraConnection {
                                 } => {
                                     switched_received = true;
                                     switched_ignore_disconnect_websocket = iws;
-                                    handler.on_switched();
+                                    handler.on_switched(&message.message);
                                     if !use_data_channel_signaling
                                         && is_data_channel_signaling_ready(
                                             switched_received,
@@ -2468,10 +2468,10 @@ impl SoraConnection {
                         });
                     }
                     IncomingMessageData::Notify {} => {
-                        handler.on_notify(&text);
+                        handler.on_notify(&incoming.message);
                     }
                     IncomingMessageData::Push {} => {
-                        handler.on_push(&text);
+                        handler.on_push(&incoming.message);
                     }
                     // signaling label の Close だけを接続全体の終了通知として扱う。
                     // stats / push / notify label に届いた Close は接続を終了させず、
@@ -5915,11 +5915,11 @@ mod tests {
             }
         }
 
-        fn on_notify(&mut self, _text: &str) {
+        fn on_notify(&mut self, _message: &JsonString) {
             self.notify_count += 1;
         }
 
-        fn on_push(&mut self, _text: &str) {
+        fn on_push(&mut self, _message: &JsonString) {
             self.push_count += 1;
         }
 

@@ -45,7 +45,9 @@ pub enum SoraTestEvent {
     RemoveTrack {
         kind: Option<String>,
     },
-    Switched,
+    Switched {
+        message: String,
+    },
     WebsocketClose {
         code: Option<u16>,
         reason: String,
@@ -99,12 +101,12 @@ impl SoraConnectionEventHandler for SoraTestEventHandler {
             text: text.to_string(),
         });
     }
-    fn on_notify(&mut self, message: &str) {
+    fn on_notify(&mut self, message: &JsonString) {
         let _ = self.event_tx.send(SoraTestEvent::Notify {
             message: message.to_string(),
         });
     }
-    fn on_push(&mut self, message: &str) {
+    fn on_push(&mut self, message: &JsonString) {
         let _ = self.event_tx.send(SoraTestEvent::Push {
             message: message.to_string(),
         });
@@ -117,8 +119,10 @@ impl SoraConnectionEventHandler for SoraTestEventHandler {
         let kind = receiver.track().kind().ok();
         let _ = self.event_tx.send(SoraTestEvent::RemoveTrack { kind });
     }
-    fn on_switched(&mut self) {
-        let _ = self.event_tx.send(SoraTestEvent::Switched);
+    fn on_switched(&mut self, message: &JsonString) {
+        let _ = self.event_tx.send(SoraTestEvent::Switched {
+            message: message.to_string(),
+        });
     }
     fn on_websocket_close(&mut self, code: Option<u16>, reason: &str) {
         let _ = self.event_tx.send(SoraTestEvent::WebsocketClose {
@@ -558,9 +562,28 @@ impl SoraTestConnection {
         .await
     }
 
-    pub async fn wait_for_switched(&mut self, timeout: Duration) -> Result<()> {
-        self.wait_for_event(|event| matches!(event, SoraTestEvent::Switched), timeout)
-            .await
+    /// `switched` メッセージの受信を待ち、受け取った JSON 文字列を返す。
+    pub async fn wait_for_switched(&mut self, timeout: Duration) -> Result<String> {
+        self.wait_for_event(
+            |event| matches!(event, SoraTestEvent::Switched { .. }),
+            timeout,
+        )
+        .await?;
+
+        // wait_for_event が成功した時点で、一致した Switched イベントは
+        // event_log に記録されている。最後に記録されたもののメッセージを返す。
+        let message = self
+            .event_log
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                SoraTestEvent::Switched { message } => Some(message.clone()),
+                _ => None,
+            })
+            .expect(
+                "wait_for_switched 成功後に Switched イベントが event_log に存在する必要があります",
+            );
+        Ok(message)
     }
 
     pub async fn wait_for_connect(&mut self, timeout: Duration) -> Result<()> {

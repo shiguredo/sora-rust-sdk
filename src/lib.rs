@@ -16,13 +16,13 @@
 //! # 基本的な使い方
 //!
 //! ```no_run
-//! use sora_sdk::{DisconnectReason, Result, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler, Role};
+//! use sora_sdk::{DisconnectReason, JsonString, Result, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler, Role};
 //!
 //! struct MyEventHandler;
 //!
 //! impl SoraConnectionEventHandler for MyEventHandler {
-//!     fn on_notify(&mut self, text: &str) {
-//!         println!("notify: {text}");
+//!     fn on_notify(&mut self, message: &JsonString) {
+//!         println!("notify: {message}");
 //!     }
 //! }
 //!
