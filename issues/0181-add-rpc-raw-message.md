@@ -1,7 +1,7 @@
 # rpc ラベルの JSON-RPC メッセージを生の文字列で送受信できるようにする
 
 - Created: 2026-12-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-21
 - Branch: feature/add-rpc-raw-message
 - Polished: {YYYY-MM-DD}
 
@@ -39,3 +39,12 @@ JSON-RPC 2.0 の `id` はリクエストを送る側が決められる。また�
 - `e2e-tests` に、rpc ラベルが利用できる環境で `send_rpc_message` と `on_rpc` を確認するテストを追加する
 - `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` が成功する
 - `CHANGES.md` の `## develop` に `[ADD]` が記載されている
+
+## 解決方法
+
+本 issue は対応しない方針とし、closed にする。
+
+- Sora の RPC はクライアントが DataChannel (`rpc` ラベル) 経由で Sora の HTTP API を呼び出す一方向の機能であり、サーバー起点の要求や通知は存在しない。`on_rpc` で中継するメッセージは無く、受け取ったメッセージに対して任意の `id` で応答する用途も無い
+- `rpc` ラベルで受信したメッセージは、`SoraConnection::handle_data_channel_message` が全ラベルに対して呼ぶ `SoraConnectionEventHandler::on_data_channel_message` で既に取得できる
+- `SoraConnectionHandle::send_rpc_request` は JSON-RPC 2.0 の `id` を SDK 内部で採番し、応答の突き合わせも SDK が行う設計である。`id` を呼び出し側に指定させたり、生の JSON-RPC メッセージを送信させたりすると、この設計を崩してインターフェースを劣化させるため実装しない
+- アプリケーションが `id` を指定して応答を突き合わせるのは C++ SDK の `SendRpc` / `OnRpc` の設計を引き継いだものだが、sora-rust-sdk は引き継ぐ必要が無い。sora-python-sdk の移行でも RPC の公開 API は sora-rust-sdk の設計に合わせる
