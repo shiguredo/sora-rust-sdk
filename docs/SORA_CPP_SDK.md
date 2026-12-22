@@ -50,7 +50,7 @@ Sora C++ SDK に対する Sora Rust SDK の実装状況をまとめる。
 | push コールバック | o | o | |
 | on_track コールバック | o | o | |
 | on_remove_track コールバック | o | o | |
-| switched コールバック | o | o | C++ SDK は JSON 全文を引数に受け取る / Rust SDK は引数なし |
+| switched コールバック | o | o | C++ SDK は JSON 全文を引数に受け取る / Rust SDK は `JsonString` で受け取る |
 | DataChannel メッセージコールバック | o | o | |
 | disconnect | o | o | |
 | get_stats | o | o | |

@@ -96,15 +96,15 @@ let context = SoraConnectionContext::new_with_config(config)?;
 | トレイトメソッド | シグネチャ | 説明 |
 |----------------|-----------|------|
 | `on_signaling_message` | `fn on_signaling_message(&mut self, signaling_type: SignalingType, direction: SignalingDirection, text: &str)` | シグナリングメッセージ送受信時 |
-| `on_notify` | `fn on_notify(&mut self, text: &str)` | notify メッセージ受信時 |
-| `on_push` | `fn on_push(&mut self, text: &str)` | push メッセージ受信時 |
+| `on_notify` | `fn on_notify(&mut self, message: &JsonString)` | notify メッセージ受信時 |
+| `on_push` | `fn on_push(&mut self, message: &JsonString)` | push メッセージ受信時 |
 | `on_track` | `fn on_track(&mut self, transceiver: RtpTransceiver)` | トラック追加時 |
 | `on_remove_track` | `fn on_remove_track(&mut self, receiver: RtpReceiver)` | トラック削除時 |
 | `on_signaling_state_change` | `fn on_signaling_state_change(&mut self, state: SignalingState)` | ネゴシエーション状態変化時 |
 | `on_connection_state_change` | `fn on_connection_state_change(&mut self, state: PeerConnectionState)` | PeerConnection 接続状態変化時 |
 | `on_ice_connection_state_change` | `fn on_ice_connection_state_change(&mut self, state: IceConnectionState)` | ICE 接続状態変化時 |
 | `on_ice_gathering_state_change` | `fn on_ice_gathering_state_change(&mut self, state: IceGatheringState)` | ICE 候補収集状態変化時 |
-| `on_switched` | `fn on_switched(&mut self)` | DataChannel シグナリングに切り替わった時 |
+| `on_switched` | `fn on_switched(&mut self, message: &JsonString)` | switched メッセージ受信時 |
 | `on_websocket_close` | `fn on_websocket_close(&mut self, code: Option<u16>, reason: &str)` | WebSocket 切断時 |
 | `on_message` | `fn on_message(&mut self, label: &str, data: &[u8])` | `#` プレフィックス DataChannel 受信時 |
 | `on_data_channel` | `fn on_data_channel(&mut self, label: &str)` | DataChannel 作成時 |
@@ -384,13 +384,15 @@ JSON-RPC 2.0 は SDK 側で `{ "jsonrpc": "2.0", "method": ..., "params": ..., "
 
 ```rust
 use shiguredo_webrtc::RtpTransceiver;
-use sora_sdk::{Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler};
+use sora_sdk::{
+    JsonString, Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler,
+};
 
 struct MyEventHandler;
 
 impl SoraConnectionEventHandler for MyEventHandler {
-    fn on_notify(&mut self, text: &str) {
-        println!("notify: {text}");
+    fn on_notify(&mut self, message: &JsonString) {
+        println!("notify: {message}");
     }
     fn on_track(&mut self, transceiver: RtpTransceiver) {
         println!("track: {:?}", transceiver.receiver().track().id());

@@ -48,7 +48,7 @@ use sora_sdk::V4l2VideoCodecCapability;
 #[cfg(feature = "vpl")]
 use sora_sdk::VplVideoCodecCapability;
 use sora_sdk::{
-    CodecDirection, InternalVideoCodecCapability, Mp4PassthroughVideoCodecCapability,
+    CodecDirection, InternalVideoCodecCapability, JsonString, Mp4PassthroughVideoCodecCapability,
     Mp4SampleReader, Mp4VideoCapturer, Openh264VideoCodecCapability, PreferenceCodec,
     SoraConnection, SoraConnectionBuilder, SoraConnectionContext, SoraConnectionContextConfig,
     SoraConnectionEventHandler, SoraConnectionHandle, VideoCodecCapability, VideoCodecPreference,
@@ -374,12 +374,12 @@ struct AppEventHandler {
 }
 
 impl SoraConnectionEventHandler for AppEventHandler {
-    fn on_notify(&mut self, text: &str) {
-        let _ = self.event_tx.send(AppEvent::Notify(text.to_string()));
+    fn on_notify(&mut self, message: &JsonString) {
+        let _ = self.event_tx.send(AppEvent::Notify(message.to_string()));
     }
 
-    fn on_push(&mut self, text: &str) {
-        let _ = self.event_tx.send(AppEvent::Push(text.to_string()));
+    fn on_push(&mut self, message: &JsonString) {
+        let _ = self.event_tx.send(AppEvent::Push(message.to_string()));
     }
 
     fn on_track(&mut self, transceiver: shiguredo_webrtc::RtpTransceiver) {

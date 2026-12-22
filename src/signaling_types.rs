@@ -1,5 +1,5 @@
 //! シグナリング用の型定義と JSON 変換。
-use nojson::{DisplayJson, JsonFormatter, JsonParseError, RawJson, RawJsonValue};
+use nojson::{DisplayJson, JsonFormatter, JsonParseError, RawJsonOwned, RawJsonValue};
 
 use crate::error::{Error, Result};
 use crate::types::{Audio, ConnectDataChannel, ForwardingFilter, JsonString, Role, Video};
@@ -72,17 +72,16 @@ pub(crate) enum IncomingMessageData {
 }
 
 pub(crate) struct IncomingMessage {
-    pub(crate) message: String,
+    pub(crate) message: JsonString,
     pub(crate) data: IncomingMessageData,
 }
 
 impl IncomingMessage {
     pub(crate) fn parse(text: &str) -> Result<IncomingMessage> {
-        let json = RawJson::parse(text)?;
-        let value = json.value();
-        let data = IncomingMessageData::try_from(value)?;
+        let json = RawJsonOwned::parse(text)?;
+        let data = IncomingMessageData::try_from(json.value())?;
         Ok(IncomingMessage {
-            message: text.to_string(),
+            message: JsonString::from(json),
             data,
         })
     }

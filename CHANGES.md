@@ -11,6 +11,9 @@
 
 ## develop
 
+- [CHANGE] `SoraConnectionEventHandler` の `on_notify` / `on_push` / `on_switched` が JSON メッセージを `JsonString` で受け取るように変更する
+  - `on_switched` に引数を追加し、`on_notify` と `on_push` の引数を `&JsonString` に変更する
+  - @melpon
 - [ADD] sumomo に `--stats-interval` を追加する
   - 指定した秒間隔で PeerConnection の統計情報をログに出力できるようになる
   - @melpon

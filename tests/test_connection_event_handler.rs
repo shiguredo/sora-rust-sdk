@@ -1,5 +1,7 @@
 //! SoraConnectionEventHandler トレイトのデフォルト実装の単体テスト。
-use sora_sdk::{Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler};
+use sora_sdk::{
+    JsonString, Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler,
+};
 
 /// 全 16 メソッドのデフォルト実装を確認するための空の struct。
 struct EmptyHandler;
@@ -12,7 +14,7 @@ struct PartialHandler {
 }
 
 impl SoraConnectionEventHandler for PartialHandler {
-    fn on_notify(&mut self, _text: &str) {
+    fn on_notify(&mut self, _message: &JsonString) {
         self.notify_received = true;
     }
 }
@@ -21,14 +23,15 @@ impl SoraConnectionEventHandler for PartialHandler {
 fn default_implementation_has_noop_for_all_methods() {
     // 全メソッドがデフォルト実装で、呼び出してもパニックしないことを確認する
     let mut handler = EmptyHandler;
+    let message: JsonString = "{}".parse().expect("JsonString のパースに失敗しました");
 
     handler.on_signaling_message(
         sora_sdk::SignalingType::WebSocket,
         sora_sdk::SignalingDirection::Sent,
         "{}",
     );
-    handler.on_notify("{}");
-    handler.on_push("{}");
+    handler.on_notify(&message);
+    handler.on_push(&message);
 
     // WebRTC の状態変化は shiguredo_webrtc の列挙型をそのまま受け取る
     handler.on_signaling_state_change(shiguredo_webrtc::SignalingState::Stable);
@@ -42,7 +45,7 @@ fn default_implementation_has_noop_for_all_methods() {
     // on_message, on_data_channel, on_data_channel_open,
     // on_data_channel_message, on_data_channel_close は
     // デフォルト実装では何もせず、パニックしない。
-    handler.on_switched();
+    handler.on_switched(&message);
     handler.on_websocket_close(Some(1000), "正常終了");
     handler.on_message("test", b"hello");
     handler.on_data_channel("test");
@@ -59,10 +62,11 @@ fn partial_override_uses_defaults_for_other_methods() {
     };
 
     assert!(!handler.notify_received);
+    let message: JsonString = "{}".parse().expect("JsonString のパースに失敗しました");
 
     // デフォルト実装のままのメソッドを呼び出してもパニックしない
-    handler.on_push("{}");
-    handler.on_switched();
+    handler.on_push(&message);
+    handler.on_switched(&message);
     handler.on_websocket_close(None, "");
     handler.on_message("test", b"hello");
     handler.on_data_channel("test");
@@ -71,7 +75,7 @@ fn partial_override_uses_defaults_for_other_methods() {
     handler.on_data_channel_close("test");
 
     // オーバーライドしたメソッドが呼ばれることを確認する
-    handler.on_notify("{}");
+    handler.on_notify(&message);
     assert!(handler.notify_received, "on_notify が呼ばれていません");
 }
 

@@ -4,7 +4,7 @@ use shiguredo_webrtc::{
     SignalingState,
 };
 
-use crate::types::{SignalingDirection, SignalingType};
+use crate::types::{JsonString, SignalingDirection, SignalingType};
 
 /// [SoraConnection](crate::SoraConnection) のイベントを受け取るトレイト。
 ///
@@ -33,15 +33,15 @@ pub trait SoraConnectionEventHandler: Send {
 
     /// シグナリング通知メッセージを受信したときに呼ばれる。
     ///
-    /// 引数には Sora サーバーから送られてきた JSON 文字列が渡される。
+    /// 引数には Sora サーバーから送られてきた通知メッセージが [JsonString] として渡される。
     /// チャネル参加者の接続・切断・メタデータ変更などのイベント情報を受け取れる。
-    fn on_notify(&mut self, _text: &str) {}
+    fn on_notify(&mut self, _message: &JsonString) {}
 
     /// プッシュ通知メッセージを受信したときに呼ばれる。
     ///
-    /// 引数には Sora サーバーから送られてきた JSON 文字列が渡される。
+    /// 引数には Sora サーバーから送られてきたプッシュ通知メッセージが [JsonString] として渡される。
     /// プッシュ API やシグナリング通知メタデータ拡張から送信された通知を受け取れる。
-    fn on_push(&mut self, _text: &str) {}
+    fn on_push(&mut self, _message: &JsonString) {}
 
     /// リモート参加者から映像または音声トラックを受信したときに呼ばれる。
     ///
@@ -80,9 +80,12 @@ pub trait SoraConnectionEventHandler: Send {
     /// `Gathering` は候補の収集中、`Complete` は収集の完了を表す。
     fn on_ice_gathering_state_change(&mut self, _state: IceGatheringState) {}
 
-    /// WebSocket シグナリングから DataChannel シグナリングへの切替が
-    /// 完了したときに呼ばれる。
-    fn on_switched(&mut self) {}
+    /// Sora サーバーから `switched` メッセージを受信したときに呼ばれる。
+    ///
+    /// 引数には受信した `switched` メッセージが [JsonString] として渡される。
+    /// `ignore_disconnect_websocket` など、DataChannel シグナリング切替後の
+    /// WebSocket 切断の扱いを決める情報を取得できる。
+    fn on_switched(&mut self, _message: &JsonString) {}
 
     /// WebSocket 接続がクローズされたときに呼ばれる。
     ///
