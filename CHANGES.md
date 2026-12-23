@@ -11,8 +11,15 @@
 
 ## develop
 
+- [CHANGE] `receiver_video_transform` を `receiver_video_transform_factory` に置き換える
+  - 受信トラックごとに `FrameTransformerHandler` を生成する関数を受け取るようになり、すべての受信映像トラックに transform を適用できる
+  - @melpon
 - [CHANGE] `SoraConnectionEventHandler` の `on_notify` / `on_push` / `on_switched` が JSON メッセージを `JsonString` で受け取るように変更する
   - `on_switched` に引数を追加し、`on_notify` と `on_push` の引数を `&JsonString` に変更する
+  - @melpon
+- [ADD] `SoraConnectionBuilder` に `sender_audio_transform` / `receiver_audio_transform_factory` を追加する
+  - 送信・受信する音声のエンコード済みフレームを `FrameTransformerHandler` で加工できるようになる
+  - 受信側はトラックごとに `FrameTransformerHandler` を生成する関数を受け取る
   - @melpon
 - [ADD] sumomo に `--stats-interval` を追加する
   - 指定した秒間隔で PeerConnection の統計情報をログに出力できるようになる

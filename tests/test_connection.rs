@@ -1,4 +1,4 @@
-use shiguredo_webrtc::{FrameTransformerHandler, TransformableFrame};
+use shiguredo_webrtc::{FrameTransformerHandler, TransformableFrame, TransformedFrameDelivery};
 use sora_sdk::{
     ParsedProxyInfo, ProxyInfo, Role, SoraConnection, SoraConnectionContext,
     SoraConnectionEventHandler,
@@ -31,12 +31,12 @@ fn parsed_proxy_info_username_password_none() {
 }
 
 #[test]
-fn sender_and_receiver_video_transform_accept_handler() {
+fn sender_transform_and_receiver_transform_factory_accept_handler() {
     struct PassThroughTransform;
 
     impl FrameTransformerHandler for PassThroughTransform {
-        fn transform(&self, frame: TransformableFrame) -> Option<TransformableFrame> {
-            Some(frame)
+        fn transform(&self, frame: TransformableFrame, delivery: TransformedFrameDelivery) {
+            delivery.send(frame);
         }
     }
 
@@ -45,7 +45,7 @@ fn sender_and_receiver_video_transform_accept_handler() {
     impl SoraConnectionEventHandler for TestEventHandler {}
 
     let context = SoraConnectionContext::new().expect("context の作成に失敗しました");
-    // 送受信の transform 設定 API がハンドラを受け付けて、
+    // 送信 transform はハンドラ、受信 transform はファクトリを受け付けて、
     // 接続の構築まで通ることを確認する。
     // 実際のフレーム変換の適用は e2e-tests で検証する。
     let (connection, _handle) = SoraConnection::builder(
@@ -56,7 +56,9 @@ fn sender_and_receiver_video_transform_accept_handler() {
         TestEventHandler,
     )
     .sender_video_transform(Box::new(PassThroughTransform))
-    .receiver_video_transform(Box::new(PassThroughTransform))
+    .receiver_video_transform_factory(Box::new(|_| Some(Box::new(PassThroughTransform))))
+    .sender_audio_transform(Box::new(PassThroughTransform))
+    .receiver_audio_transform_factory(Box::new(|_| Some(Box::new(PassThroughTransform))))
     .build()
     .expect("接続の生成に失敗しました");
 

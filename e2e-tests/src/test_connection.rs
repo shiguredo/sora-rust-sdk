@@ -8,10 +8,10 @@ use shiguredo_webrtc::{
     IceGatheringState, IceServer, PeerConnectionState, SignalingState, VideoTrack,
 };
 use sora_sdk::{
-    Audio, ConnectDataChannel, DisconnectReason, ForwardingFilter, JsonString, ProxyInfo, Result,
-    Role, RpcRequestOptions, RpcResponse, SignalingDirection, SignalingType, SoraConnection,
-    SoraConnectionBuilder, SoraConnectionContext, SoraConnectionEventHandler, SoraConnectionHandle,
-    Video,
+    Audio, ConnectDataChannel, DisconnectReason, ForwardingFilter, JsonString, ProxyInfo,
+    ReceiverTransformFactory, Result, Role, RpcRequestOptions, RpcResponse, SignalingDirection,
+    SignalingType, SoraConnection, SoraConnectionBuilder, SoraConnectionContext,
+    SoraConnectionEventHandler, SoraConnectionHandle, Video,
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -207,11 +207,21 @@ impl SoraTestConnectionBuilder {
         self
     }
 
-    pub fn receiver_video_transform(
+    pub fn receiver_video_transform_factory(mut self, factory: ReceiverTransformFactory) -> Self {
+        self.inner = self.inner.receiver_video_transform_factory(factory);
+        self
+    }
+
+    pub fn sender_audio_transform(
         mut self,
         transform: Box<dyn FrameTransformerHandler + Send>,
     ) -> Self {
-        self.inner = self.inner.receiver_video_transform(transform);
+        self.inner = self.inner.sender_audio_transform(transform);
+        self
+    }
+
+    pub fn receiver_audio_transform_factory(mut self, factory: ReceiverTransformFactory) -> Self {
+        self.inner = self.inner.receiver_audio_transform_factory(factory);
         self
     }
 
