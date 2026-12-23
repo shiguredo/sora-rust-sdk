@@ -67,6 +67,12 @@ pub(crate) struct TlsConfig {
 
 type IceServerUrlConfigurer = dyn Fn(&mut IceServer, &[String]) + Send;
 
+/// 受信トラックごとに transform ハンドラを生成する関数。
+///
+/// 関数は変換しない受信トラックに対して `None` を返す。
+pub type ReceiverTransformFactory =
+    Box<dyn Fn(&RtpReceiver) -> Option<Box<dyn FrameTransformerHandler + Send>> + Send>;
+
 /// [SoraConnection] を構築するためのビルダー。
 ///
 /// [SoraConnection::builder()] で生成し、各種設定メソッドでパラメータを指定した後、
@@ -82,7 +88,9 @@ pub struct SoraConnectionBuilder {
     sender_video_track: Option<VideoTrack>,
     sender_audio_track: Option<AudioTrack>,
     sender_video_transform: Option<Box<dyn FrameTransformerHandler + Send>>,
-    receiver_video_transform: Option<Box<dyn FrameTransformerHandler + Send>>,
+    receiver_video_transform_factory: Option<ReceiverTransformFactory>,
+    sender_audio_transform: Option<Box<dyn FrameTransformerHandler + Send>>,
+    receiver_audio_transform_factory: Option<ReceiverTransformFactory>,
     /// 送信映像の負荷時の品質制御の優先度。
     degradation_preference: Option<DegradationPreference>,
     /// 送信音声の適応的パケット化時間 (adaptivePtime)。
@@ -135,7 +143,9 @@ impl SoraConnectionBuilder {
             sender_video_track: None,
             sender_audio_track: None,
             sender_video_transform: None,
-            receiver_video_transform: None,
+            receiver_video_transform_factory: None,
+            sender_audio_transform: None,
+            receiver_audio_transform_factory: None,
             degradation_preference: None,
             adaptive_ptime: None,
             client_id: None,
@@ -189,7 +199,6 @@ impl SoraConnectionBuilder {
     ///
     /// [FrameTransformerHandler] を実装した型のインスタンスを渡すと、
     /// エンコーダーとパケタイザーの間でエンコード済みフレームを加工できる。
-    /// 音声トラックには適用されない。
     pub fn sender_video_transform(
         mut self,
         transform: Box<dyn FrameTransformerHandler + Send>,
@@ -200,15 +209,39 @@ impl SoraConnectionBuilder {
 
     /// 受信する映像のエンコード済みフレーム変換を設定する。
     ///
-    /// [FrameTransformerHandler] を実装した型のインスタンスを渡すと、
+    /// 受信トラックごとに [FrameTransformerHandler] を実装した型のインスタンスを
+    /// 生成する関数を渡す。関数には受信トラックの [RtpReceiver] が渡される。
     /// デパケタイザーとデコーダーの間でエンコード済みフレームを加工できる。
-    /// 適用対象は全ての受信ビデオトラックで、渡された 1 つの transform を共有する。
-    /// 音声トラックには適用されない。
-    pub fn receiver_video_transform(
+    /// 関数は全ての受信映像トラックに対して呼ばれ、トラックごとにハンドラが生成される。
+    /// 渡された関数が `None` を返した受信トラックには transform を適用しない。
+    /// 同じハンドラを複数のトラックで共有する場合は、関数が共有可能なハンドラを返すこと。
+    pub fn receiver_video_transform_factory(mut self, factory: ReceiverTransformFactory) -> Self {
+        self.receiver_video_transform_factory = Some(factory);
+        self
+    }
+
+    /// 送信する音声のエンコード済みフレーム変換を設定する。
+    ///
+    /// [FrameTransformerHandler] を実装した型のインスタンスを渡すと、
+    /// エンコーダーとパケタイザーの間でエンコード済みフレームを加工できる。
+    pub fn sender_audio_transform(
         mut self,
         transform: Box<dyn FrameTransformerHandler + Send>,
     ) -> Self {
-        self.receiver_video_transform = Some(transform);
+        self.sender_audio_transform = Some(transform);
+        self
+    }
+
+    /// 受信する音声のエンコード済みフレーム変換を設定する。
+    ///
+    /// 受信トラックごとに [FrameTransformerHandler] を実装した型のインスタンスを
+    /// 生成する関数を渡す。関数には受信トラックの [RtpReceiver] が渡される。
+    /// デパケタイザーとデコーダーの間でエンコード済みフレームを加工できる。
+    /// 関数は全ての受信音声トラックに対して呼ばれ、トラックごとにハンドラが生成される。
+    /// 渡された関数が `None` を返した受信トラックには transform を適用しない。
+    /// 同じハンドラを複数のトラックで共有する場合は、関数が共有可能なハンドラを返すこと。
+    pub fn receiver_audio_transform_factory(mut self, factory: ReceiverTransformFactory) -> Self {
+        self.receiver_audio_transform_factory = Some(factory);
         self
     }
 
@@ -697,8 +730,6 @@ pub struct SoraConnection {
     simulcast_encodings: Vec<SimulcastEncodingConfig>,
     video_sender: Option<RtpSender>,
     audio_sender: Option<RtpSender>,
-    sender_video_frame_transformer: Option<FrameTransformer>,
-    receiver_video_frame_transformer: Option<FrameTransformer>,
     command_rx: mpsc::UnboundedReceiver<SoraConnectionCommand>,
     event_tx: mpsc::UnboundedSender<SoraEvent>,
     event_rx: mpsc::UnboundedReceiver<SoraEvent>,
@@ -981,8 +1012,6 @@ impl SoraConnection {
             simulcast_encodings: Vec::new(),
             video_sender: None,
             audio_sender: None,
-            sender_video_frame_transformer: None,
-            receiver_video_frame_transformer: None,
             command_rx,
             event_tx,
             event_rx,
@@ -1248,30 +1277,7 @@ impl SoraConnection {
                             }
                         }
                         SoraEvent::Track(transceiver) => {
-                            // receiver_video_transform が設定されている、または既に
-                            // 共有の receiver transform を作成済みの場合のみ適用する。
-                            let receiver_transform_enabled =
-                                self.config.receiver_video_transform.is_some()
-                                    || self.receiver_video_frame_transformer.is_some();
-                            if receiver_transform_enabled {
-                                let mut receiver = transceiver.receiver();
-                                if matches!(receiver.track().kind().as_deref(), Ok("video")) {
-                                    if self.receiver_video_frame_transformer.is_none() {
-                                        let handler = self
-                                            .config
-                                            .receiver_video_transform
-                                            .take()
-                                            .expect("BUG: receiver_video_transform must be set when transform is enabled");
-                                        self.receiver_video_frame_transformer =
-                                            Some(FrameTransformer::new_with_handler(handler));
-                                    }
-                                    let transformer = self
-                                        .receiver_video_frame_transformer
-                                        .as_ref()
-                                        .expect("BUG: receiver_video_frame_transformer must be Some right after assignment");
-                                    receiver.set_frame_transformer(transformer);
-                                }
-                            }
+                            self.apply_receiver_transform(&transceiver);
                             handler.on_track(transceiver);
                         }
                         SoraEvent::RemoveTrack(receiver) => {
@@ -1902,16 +1908,38 @@ impl SoraConnection {
             if let Some(handler) = self.config.sender_video_transform.take() {
                 // add_track 直後に設定することで最初のフレームから変換を適用する。
                 let transformer = FrameTransformer::new_with_handler(handler);
-                sender.set_frame_transformer(&transformer);
-                self.sender_video_frame_transformer = Some(transformer);
+                sender.set_frame_transformer(transformer);
             }
             self.video_sender = Some(sender);
         }
         if let Some(track) = self.config.sender_audio_track.take() {
             let media_track = track.cast_to_media_stream_track();
-            self.audio_sender = Some(self.add_sender_media_track(&media_track)?);
+            let mut sender = self.add_sender_media_track(&media_track)?;
+            if let Some(handler) = self.config.sender_audio_transform.take() {
+                // add_track 直後に設定することで最初のフレームから変換を適用する。
+                let transformer = FrameTransformer::new_with_handler(handler);
+                sender.set_frame_transformer(transformer);
+            }
+            self.audio_sender = Some(sender);
         }
         Ok(())
+    }
+
+    /// 受信トラックに、その種別に対応する transform を設定する。
+    fn apply_receiver_transform(&mut self, transceiver: &RtpTransceiver) {
+        let mut receiver = transceiver.receiver();
+        let factory = match receiver.track().kind().as_deref() {
+            Ok("video") => self.config.receiver_video_transform_factory.as_ref(),
+            Ok("audio") => self.config.receiver_audio_transform_factory.as_ref(),
+            _ => return,
+        };
+        if let Some(factory) = factory
+            && let Some(handler) = factory(&receiver)
+        {
+            // set_frame_transformer は FrameTransformer を所有権ごと受け取るため、
+            // 受信トラックごとに FrameTransformer を生成する。
+            receiver.set_frame_transformer(FrameTransformer::new_with_handler(handler));
+        }
     }
 
     fn add_sender_media_track(&mut self, media_track: &MediaStreamTrack) -> Result<RtpSender> {

@@ -89,7 +89,8 @@ pub use crate::audio_codec_preference::{
 pub use crate::audio_codecs::internal::InternalAudioCodecCapability;
 pub use crate::codec_direction::CodecDirection;
 pub use crate::connection::{
-    DisconnectReason, ParsedProxyInfo, SoraConnection, SoraConnectionBuilder, SoraConnectionHandle,
+    DisconnectReason, ParsedProxyInfo, ReceiverTransformFactory, SoraConnection,
+    SoraConnectionBuilder, SoraConnectionHandle,
 };
 pub use crate::connection_context::{
     AdmConfig, SoraConnectionContext, SoraConnectionContextConfig,
