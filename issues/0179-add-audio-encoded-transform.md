@@ -1,7 +1,7 @@
 # 音声の Encoded Transform に対応する
 
 - Created: 2026-12-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-24
 - Branch: feature/add-audio-encoded-transform
 - Polished: {YYYY-MM-DD}
 
@@ -45,3 +45,17 @@ webrtc-rs で次の対応が入っていること。
 - 既存の映像 transform のテストが通る
 - `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` が成功する
 - `CHANGES.md` の `## develop` に `[ADD]` が記載されている
+
+## 解決方法
+
+`SoraConnectionBuilder` に音声 transform を追加し、受信側の transform 設定をトラックごとにハンドラを生成する factory API に変更した。
+
+- `sender_audio_transform` を追加し、送信音声トラックの `RtpSender` に `FrameTransformer` を設定する
+- `receiver_video_transform` を `receiver_video_transform_factory` に置き換え、`receiver_audio_transform_factory` を追加した
+  - 引数は公開型の `ReceiverTransformFactory` (`Box<dyn Fn(&RtpReceiver) -> Option<Box<dyn FrameTransformerHandler + Send>> + Send>`) とする
+  - 受信トラックごとに factory を呼び、返されたハンドラから `FrameTransformer` を生成してそのトラックに設定する
+  - factory が `None` を返した受信トラックには `FrameTransformer` を設定しない
+  - `FrameTransformer` は 1 エンドポイント専用のため、受信トラックごとに個別に生成する
+- `e2e-tests` に音声 transform のテストを追加し、送信側と受信側のハンドラ呼び出し、`TransformableAudioFrame` の利用、複数受信トラックへの transform 適用を確認する
+- 映像 transform の既存テストを factory API に追従させ、複数受信トラックと factory が `None` を返すケースのテストを追加した
+- `CHANGES.md` の `## develop` に `[ADD]` と `[CHANGE]` を記載した
