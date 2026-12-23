@@ -1,7 +1,7 @@
 # switched メッセージをコールバックで受け取れるようにする
 
 - Created: 2026-12-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-23
 - Branch: feature/change-on-switched-message
 - Polished: {YYYY-MM-DD}
 
@@ -31,3 +31,13 @@ Sora は DataChannel シグナリングへ切り替えたときに `{"type":"swi
 - WebSocket シグナリングのみの接続では `on_switched` が呼ばれないことを確認する
 - `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` が成功する
 - `CHANGES.md` の `## develop` に `[CHANGE]` が記載されている
+
+## 解決方法
+
+`SoraConnectionEventHandler` の `on_switched` に `&JsonString` の引数を追加し、受信した `switched` メッセージを渡すようにした。
+あわせて、`on_notify` と `on_push` の引数も `&str` から `&JsonString` に変更し、シグナリングで受信する通知系コールバックが検証済みの JSON を扱えるようにした。
+
+- `IncomingMessage::message` を `JsonString` で保持し、`IncomingMessage::parse` で `RawJsonOwned::parse` により検証済みの JSON を保持する
+- 受信処理で `on_switched`、WebSocket 経由の `on_notify` / `on_push`、DataChannel 経由の `on_notify` / `on_push` に `IncomingMessage::message` を `&JsonString` として渡す
+- e2e テストで、DataChannel シグナリング接続時に `on_switched` が呼ばれ、受け取った JSON の `type` が `switched` で `ignore_disconnect_websocket` が取得できることと、WebSocket シグナリングのみの接続では `on_switched` が呼ばれないことを確認する
+- `CHANGES.md` に `[CHANGE]` を追記し、`README.md`、`docs/SORA_CPP_SDK.md`、`skills/sora-rust-sdk/SKILL.md` の記載を更新する
