@@ -284,7 +284,7 @@ H.264 / H.265 の `b_frame: true` は Sora 側の `sora.conf` で対応する設
 | `VplVideoCodecCapability` | `vpl` (Linux のみ) | `new() -> Result<Self>` | Intel VPL (Linux 専用) |
 | `V4l2VideoCodecCapability` | `v4l2` | `new() -> Result<Self>` | V4L2-M2M (Raspberry Pi) |
 
-`get_parameters()` は実装ごとの付属情報を JSON オブジェクトで返す。`InternalVideoCodecCapability` は `version`、`Openh264VideoCodecCapability` は `version` と `openh264_path`、`VplVideoCodecCapability` は `vpl_impl`、`NvCodecVideoCodecCapability` は `nvcodec_gpu_device_name`、`AmfVideoCodecCapability` は `amf_runtime_version` を返し、付属情報を持たない実装は `None` を返す。
+`get_parameters()` は実装ごとの付属情報を JSON オブジェクトで返す。`Openh264VideoCodecCapability` は `version` と `openh264_path`、`VplVideoCodecCapability` は `vpl_impl`、`NvCodecVideoCodecCapability` は `nvcodec_gpu_device_name`、`AmfVideoCodecCapability` は `amf_runtime_version` を返し、付属情報を持たない実装は `None` を返す。
 
 新しい capability を加えるたびに、対応する `VideoCodecPreference` を `merge` して preference 側にも追加すること。`SoraConnectionContextConfig::default()` は Internal と (macOS/iOS 上では) InternalApple を自動登録する。
 

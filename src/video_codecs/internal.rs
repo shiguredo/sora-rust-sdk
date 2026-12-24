@@ -1,5 +1,4 @@
 //! WebRTC 組み込みのビデオコーデック実装。
-use nojson::RawJsonOwned;
 use shiguredo_webrtc::{
     EnvironmentRef, SdpVideoFormat, SdpVideoFormatRef, VideoDecoder, VideoDecoderFactory,
     VideoEncoder, VideoEncoderFactory,
@@ -9,7 +8,6 @@ use shiguredo_webrtc::{
 use shiguredo_webrtc::VideoCodecType;
 
 use crate::codec_direction::CodecDirection;
-use crate::types::JsonString;
 use crate::video_codec_capability::{VideoCodecCapability, VideoCodecImplementation};
 
 /// WebRTC 組み込みのエンコーダー/デコーダーを使用する [VideoCodecCapability]。
@@ -42,13 +40,6 @@ impl Default for InternalVideoCodecCapability {
 impl VideoCodecCapability for InternalVideoCodecCapability {
     fn get_implementation(&self) -> VideoCodecImplementation {
         self.implementation.clone()
-    }
-
-    /// libwebrtc のバージョンを `version` として返す。
-    fn get_parameters(&self) -> Option<JsonString> {
-        Some(JsonString::from(RawJsonOwned::json(|f| {
-            f.object(|f| f.member("version", shiguredo_webrtc::version()))
-        })))
     }
 
     fn get_supported_formats(&self, direction: CodecDirection) -> Vec<SdpVideoFormat> {
@@ -86,16 +77,12 @@ mod tests {
     }
 
     #[test]
-    fn internal_capability_returns_libwebrtc_version_parameter() {
-        // libwebrtc のバージョンが version メンバーとして取得できることを確認する。
+    fn internal_capability_has_no_parameters() {
+        // WebRTC 組み込み capability は追加の付属情報を持たないため None を返すことを確認する。
         let capability = InternalVideoCodecCapability::new();
-        let parameters = capability
-            .get_parameters()
-            .expect("InternalVideoCodecCapability は付属情報を返す必要があります");
-        assert_eq!(
-            parameters.to_string(),
-            format!(r#"{{"version":"{}"}}"#, shiguredo_webrtc::version()),
-            "libwebrtc のバージョンが version として返される必要があります"
+        assert!(
+            capability.get_parameters().is_none(),
+            "InternalVideoCodecCapability は付属情報を持たないため None を返す必要があります"
         );
     }
 
