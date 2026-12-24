@@ -1,7 +1,7 @@
 # VideoCodecCapability から実装の付属情報を取得できるようにする
 
 - Created: 2026-12-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-24
 - Branch: feature/add-video-codec-capability-parameters
 - Polished: {YYYY-MM-DD}
 
@@ -43,3 +43,16 @@
 - OpenH264 / VPL / NVCodec / AMF の各実装について、取得できる情報を `src/tests.rs` または各モジュールの `#[cfg(test)]` で確認する。ハードウェアやライブラリが必要で CI で確認できないものは、取得できる項目とその条件を doc に書く
 - `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` が成功する
 - `CHANGES.md` の `## develop` に `[ADD]` が記載されている
+
+## 解決方法
+
+`VideoCodecCapability` に `get_parameters()` を追加し、各 capability が実装固有の付属情報を `JsonString` で返せるようにした。
+
+- `VideoCodecCapability::get_parameters()` を追加し、既定実装では `None` を返す
+- `Openh264VideoCodecCapability` は `version` と `openh264_path` を返す
+- `VplVideoCodecCapability` は `AdapterInfo::impl_name` を保持して `vpl_impl` として返す
+- `NvCodecVideoCodecCapability` は `shiguredo_nvcodec::device_name` の結果を `nvcodec_gpu_device_name` として返す
+- `AmfVideoCodecCapability` は `AmfLibrary::query_version` の結果を `amf_runtime_version` として返す
+- `InternalVideoCodecCapability`、`V4l2VideoCodecCapability`、`InternalAppleVideoCodecCapability` は付属情報を持たないため `None` を返す
+  - `InternalVideoCodecCapability` は libwebrtc のバージョンを取得できない。`shiguredo_webrtc::version()` が返すのは `shiguredo_webrtc` クレートのバージョンであり、libwebrtc のバージョンではない
+- `CHANGES.md` の `## develop` に `[ADD]` を、`skills/sora-rust-sdk/SKILL.md` に `get_parameters()` の説明を追加した
