@@ -5,6 +5,7 @@
 //! VPL は Linux 専用のため、モジュールは Linux でのみコンパイルされる。
 use std::sync::{Arc, Mutex};
 
+use nojson::RawJsonOwned;
 use shiguredo_vpl::{
     AdapterSelector, Av1EncoderConfig, CodecConfig, DecodedFrame, Decoder, DecoderConfig,
     EncodeOptions, EncodedFrame, Encoder, EncoderConfig, Error as VplError, FnDecodeHandler,
@@ -26,6 +27,7 @@ use shiguredo_webrtc::{
 
 use crate::codec_direction::CodecDirection;
 use crate::error::Result;
+use crate::types::JsonString;
 use crate::video_codec::{SimulcastCapabilityHelper, codec_type_from_format};
 use crate::video_codec_capability::{VideoCodecCapability, VideoCodecImplementation};
 use crate::video_codecs::helpers;
@@ -778,6 +780,7 @@ impl VideoDecoderHandler for VplVideoDecoder {
 /// H.264 / H.265 / VP9 / AV1 のエンコード・デコードをサポートする。
 pub struct VplVideoCodecCapability {
     adapter: AdapterSelector,
+    impl_name: String,
     encoder_supported_formats: Vec<SdpVideoFormat>,
     decoder_supported_formats: Vec<SdpVideoFormat>,
     simulcast_capability_helper: SimulcastCapabilityHelper,
@@ -792,6 +795,7 @@ impl VplVideoCodecCapability {
         let adapter_info = adapters.first().ok_or_else(|| crate::Error::VplMessage {
             reason: "VPL: no hardware adapter found".to_string(),
         })?;
+        let impl_name = adapter_info.impl_name.clone();
         let adapter = AdapterSelector::DrmRenderNode(adapter_info.drm_render_node);
         let (encoder_supported_formats, decoder_supported_formats) =
             collect_supported_formats(adapter)?;
@@ -802,6 +806,7 @@ impl VplVideoCodecCapability {
         }
         Self::new_with_formats(
             adapter,
+            impl_name,
             encoder_supported_formats,
             decoder_supported_formats,
         )
@@ -809,6 +814,7 @@ impl VplVideoCodecCapability {
 
     fn new_with_formats(
         adapter: AdapterSelector,
+        impl_name: String,
         encoder_supported_formats: Vec<SdpVideoFormat>,
         decoder_supported_formats: Vec<SdpVideoFormat>,
     ) -> Result<Self> {
@@ -828,6 +834,7 @@ impl VplVideoCodecCapability {
 
         Ok(Self {
             adapter,
+            impl_name,
             encoder_supported_formats,
             decoder_supported_formats,
             simulcast_capability_helper,
@@ -838,6 +845,14 @@ impl VplVideoCodecCapability {
 impl VideoCodecCapability for VplVideoCodecCapability {
     fn get_implementation(&self) -> VideoCodecImplementation {
         VideoCodecImplementation::new("vpl", "Intel VPL")
+    }
+
+    /// 使用中の VPL アダプターの実装名を `vpl_impl` として返す。
+    /// 実装名を取得できない場合は `vpl_impl` が空文字列になる。
+    fn get_parameters(&self) -> Option<JsonString> {
+        Some(JsonString::from(RawJsonOwned::json(|f| {
+            f.object(|f| f.member("vpl_impl", self.impl_name.as_str()))
+        })))
     }
 
     fn get_supported_formats(&self, direction: CodecDirection) -> Vec<SdpVideoFormat> {
@@ -877,6 +892,7 @@ impl VplVideoCodecCapability {
         let adapter = AdapterSelector::DrmRenderNode(128);
         Self::new_with_formats(
             adapter,
+            String::new(),
             encoder_supported_formats,
             decoder_supported_formats,
         )
@@ -889,6 +905,8 @@ mod tests {
 
     use super::*;
     use shiguredo_webrtc::{Environment, SdpVideoFormat, VideoFrameType};
+
+    use crate::testing::json_string_member;
 
     fn test_supported_formats(codec_types: &[VideoCodecType]) -> Vec<SdpVideoFormat> {
         let mut supported_formats = Vec::new();
@@ -906,6 +924,21 @@ mod tests {
         )
         .expect("テスト用の VplVideoCodecCapability の生成に失敗しました");
         assert_eq!(capability.get_implementation().name(), "vpl");
+    }
+
+    #[test]
+    fn vpl_capability_parameters_include_impl_name() {
+        // VPL が利用できる環境で、使用中のアダプターの実装名が取得できることを確認する。
+        let capability =
+            VplVideoCodecCapability::new().expect("VPL capability の生成に失敗しました");
+        let parameters = capability
+            .get_parameters()
+            .expect("VPL は付属情報を返す必要があります");
+        let impl_name = json_string_member(&parameters, "vpl_impl");
+        assert!(
+            !impl_name.is_empty(),
+            "VPL の実装名が空文字列にならない必要があります"
+        );
     }
 
     #[test]

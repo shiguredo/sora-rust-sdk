@@ -88,6 +88,18 @@ mod tests {
     }
 
     #[test]
+    fn internal_apple_capability_has_no_parameters() {
+        // InternalAppleVideoCodecCapability は get_parameters の既定実装により
+        // None を返すことを確認する。
+        let capability = InternalAppleVideoCodecCapability::new()
+            .expect("InternalAppleVideoCodecCapability は利用可能でなければなりません");
+        assert!(
+            capability.get_parameters().is_none(),
+            "InternalAppleVideoCodecCapability は付属情報を持たないため None を返す必要があります"
+        );
+    }
+
+    #[test]
     fn internal_apple_capability_supports_h264_h265() {
         let capability = InternalAppleVideoCodecCapability::new()
             .expect("InternalAppleVideoCodecCapability は利用可能でなければなりません");

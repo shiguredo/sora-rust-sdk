@@ -6,6 +6,8 @@ use shiguredo_webrtc::{
 
 use nojson::{DisplayJson, JsonFormatter, JsonParseError, RawJsonValue};
 
+use crate::types::JsonString;
+
 /// ビデオコーデックの実装情報。
 ///
 /// `name` は `VideoCodecPreference` との突き合わせに利用される識別子で、
@@ -58,6 +60,14 @@ pub trait VideoCodecCapability: Send {
     ///
     /// 実装名は `VideoCodecPreference` との突き合わせに利用されるため、実装ごとに一意である必要がある。
     fn get_implementation(&self) -> VideoCodecImplementation;
+
+    /// 実装固有の付属情報を JSON オブジェクトで返す。
+    ///
+    /// 付属情報を持たない実装では `None` を返す。
+    /// 各実装が返すメンバーは実装ごとに異なる。
+    fn get_parameters(&self) -> Option<JsonString> {
+        None
+    }
 
     /// 指定したエンコーダー/デコーダーでサポートされている SDP フォーマットのリストを返す。
     fn get_supported_formats(&self, direction: CodecDirection) -> Vec<SdpVideoFormat>;
@@ -169,6 +179,10 @@ mod tests {
             vec![VideoCodecType::H264],
         ));
         assert_eq!(capability.get_implementation().name(), "test");
+        assert!(
+            capability.get_parameters().is_none(),
+            "付属情報を持たない実装では None を返す必要があります"
+        );
         assert!(capability.is_supported(CodecDirection::Encoder, VideoCodecType::H264));
         assert!(capability.is_supported(CodecDirection::Decoder, VideoCodecType::H264));
         let h264 = SdpVideoFormat::new("H264");

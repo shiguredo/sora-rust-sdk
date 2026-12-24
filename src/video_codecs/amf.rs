@@ -3,6 +3,7 @@
 //! `#[cfg(feature = "amf")]` でのみコンパイルされる。
 use std::sync::{Arc, Mutex};
 
+use nojson::RawJsonOwned;
 use shiguredo_amf::amf::Context;
 use shiguredo_amf::{
     AmfLibrary, Av1EncoderConfig, CodecConfig, DecodedFrame, Decoder, DecoderCodec, DecoderConfig,
@@ -25,6 +26,7 @@ use shiguredo_webrtc::{
 
 use crate::codec_direction::CodecDirection;
 use crate::error::Result;
+use crate::types::JsonString;
 use crate::video_codec::{
     AlignmentEncoderAdapter, SimulcastCapabilityHelper, codec_type_from_format,
 };
@@ -850,6 +852,15 @@ impl VideoCodecCapability for AmfVideoCodecCapability {
         VideoCodecImplementation::new("amf", "AMD AMF")
     }
 
+    /// AMF ランタイムのバージョンを `amf_runtime_version` として返す。
+    /// ランタイムのバージョンを取得できない場合は `None` を返す。
+    fn get_parameters(&self) -> Option<JsonString> {
+        let version = AmfLibrary::instance().query_version().ok()?.to_string();
+        Some(JsonString::from(RawJsonOwned::json(|f| {
+            f.object(|f| f.member("amf_runtime_version", version.as_str()))
+        })))
+    }
+
     fn get_supported_formats(&self, direction: CodecDirection) -> Vec<SdpVideoFormat> {
         match direction {
             CodecDirection::Encoder => self.encoder_supported_formats.clone(),
@@ -900,6 +911,8 @@ mod tests {
     use super::*;
     use shiguredo_webrtc::{Environment, SdpVideoFormat, VideoFrameType};
 
+    use crate::testing::json_string_member;
+
     fn test_supported_formats(codec_types: &[VideoCodecType]) -> Vec<SdpVideoFormat> {
         let mut supported_formats = Vec::new();
         for codec_type in codec_types {
@@ -924,6 +937,25 @@ mod tests {
         )
         .expect("テスト用の AmfVideoCodecCapability の生成に失敗しました");
         assert_eq!(capability.get_implementation().name(), "amf");
+    }
+
+    #[test]
+    fn amf_capability_parameters_include_runtime_version() {
+        // AMF が利用できる環境で、AMF ランタイムのバージョンが取得できることを確認する。
+        let capability =
+            AmfVideoCodecCapability::new().expect("AMF capability の生成に失敗しました");
+        let parameters = capability
+            .get_parameters()
+            .expect("AMF は付属情報を返す必要があります");
+        let runtime_version = json_string_member(&parameters, "amf_runtime_version");
+        let expected = AmfLibrary::instance()
+            .query_version()
+            .expect("AMF ランタイムのバージョン取得に失敗しました")
+            .to_string();
+        assert_eq!(
+            runtime_version, expected,
+            "AMF ランタイムのバージョンが amf_runtime_version として返される必要があります"
+        );
     }
 
     #[test]
