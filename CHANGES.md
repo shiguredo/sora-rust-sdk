@@ -32,6 +32,9 @@
 - [ADD] `LibcameraVideoCapturerBuilder` に `fps` を追加する
   - libcamera のフレームレートを指定できるようになる
   - @melpon
+- [ADD] `SoraConnectionBuilder` に `audio_streaming_language_code` を追加する
+  - connect メッセージに音声ストリーミング機能で利用する言語コードを含められるようになる
+  - @melpon
 - [FIX] sumomo が接続の早期終了時に panic するのを修正する
   - `run()` が `--duration` の経過より先に終了した場合も、`run()` の結果でプロセスを終了する
   - @melpon

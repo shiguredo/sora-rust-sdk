@@ -110,6 +110,7 @@ pub struct SoraConnectionBuilder {
     spotlight_focus_rid: Option<String>,
     spotlight_unfocus_rid: Option<String>,
     signaling_notify_metadata: Option<JsonString>,
+    audio_streaming_language_code: Option<String>,
     data_channels: Option<Vec<ConnectDataChannel>>,
     forwarding_filters: Option<Vec<ForwardingFilter>>,
     turn_tls_insecure: bool,
@@ -161,6 +162,7 @@ impl SoraConnectionBuilder {
             spotlight_focus_rid: None,
             spotlight_unfocus_rid: None,
             signaling_notify_metadata: None,
+            audio_streaming_language_code: None,
             data_channels: None,
             forwarding_filters: None,
             turn_tls_insecure: false,
@@ -392,6 +394,12 @@ impl SoraConnectionBuilder {
     /// この値はシグナリング通知に含めてチャネル内の全参加者にブロードキャストされる。
     pub fn signaling_notify_metadata(mut self, value: JsonString) -> Self {
         self.signaling_notify_metadata = Some(value);
+        self
+    }
+
+    /// connect メッセージの `audio_streaming_language_code` に含める文字列を指定する。
+    pub fn audio_streaming_language_code(mut self, value: String) -> Self {
+        self.audio_streaming_language_code = Some(value);
         self
     }
 
@@ -1057,6 +1065,7 @@ impl SoraConnection {
         let spotlight_focus_rid = self.config.spotlight_focus_rid.clone();
         let spotlight_unfocus_rid = self.config.spotlight_unfocus_rid.clone();
         let signaling_notify_metadata = self.config.signaling_notify_metadata.clone();
+        let audio_streaming_language_code = self.config.audio_streaming_language_code.clone();
         let data_channels = self.config.data_channels.clone();
         let forwarding_filters = self.config.forwarding_filters.clone();
         let tls_config = Arc::new(self.config.tls_config.clone());
@@ -1516,6 +1525,7 @@ impl SoraConnection {
                                 spotlight_focus_rid.clone(),
                                 spotlight_unfocus_rid.clone(),
                                 signaling_notify_metadata.clone(),
+                                audio_streaming_language_code.clone(),
                                 data_channels.clone(),
                                 forwarding_filters.clone(),
                                 audio.clone(),
