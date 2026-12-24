@@ -14,7 +14,23 @@ use shiguredo_webrtc::{
 
 use crate::audio_codec_capability::{AudioCodecCapability, AudioCodecImplementation};
 use crate::codec_direction::CodecDirection;
+use crate::types::JsonString;
 use crate::video_codec_capability::{VideoCodecCapability, VideoCodecImplementation};
+
+/// `JsonString` が表す JSON オブジェクトから指定したメンバーを文字列として取り出す。
+///
+/// JSON として不正な場合、メンバーが存在しない場合、メンバーが文字列でない場合は panic する。
+pub(crate) fn json_string_member(json: &JsonString, name: &str) -> String {
+    let raw = nojson::RawJsonOwned::parse(json.to_string())
+        .expect("付属情報の JSON パースに失敗しました");
+    raw.value()
+        .to_member(name)
+        .expect("メンバーの取得に失敗しました")
+        .required()
+        .expect("メンバーがありません")
+        .try_into()
+        .expect("メンバーの文字列変換に失敗しました")
+}
 
 /// `VideoEncoderHandler` を最小限に実装したテスト専用の型。
 pub(crate) struct NoopVideoEncoder;

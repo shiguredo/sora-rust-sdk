@@ -1126,6 +1126,17 @@ mod tests {
     }
 
     #[test]
+    fn v4l2_capability_has_no_parameters() {
+        // V4L2 capability は get_parameters の既定実装により None を返すことを確認する。
+        let capability =
+            V4l2VideoCodecCapability::new_for_test().expect("V4L2 capability の生成に失敗しました");
+        assert!(
+            capability.get_parameters().is_none(),
+            "V4L2 capability は付属情報を持たないため None を返す必要があります"
+        );
+    }
+
+    #[test]
     fn v4l2_capability_supports_only_h264() {
         let capability =
             V4l2VideoCodecCapability::new_for_test().expect("V4L2 capability の生成に失敗しました");

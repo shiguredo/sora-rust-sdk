@@ -35,6 +35,10 @@
 - [ADD] `SoraConnectionBuilder` に `audio_streaming_language_code` を追加する
   - connect メッセージに音声ストリーミング機能で利用する言語コードを含められるようになる
   - @melpon
+- [ADD] `VideoCodecCapability` に `get_parameters()` を追加する
+  - 各実装のバージョンやデバイス名などの付属情報を JSON オブジェクトで取得できるようになる
+  - `Openh264VideoCodecCapability` は `version` と `openh264_path`、`VplVideoCodecCapability` は `vpl_impl`、`NvCodecVideoCodecCapability` は `nvcodec_gpu_device_name`、`AmfVideoCodecCapability` は `amf_runtime_version` を返す
+  - @melpon
 - [FIX] sumomo が接続の早期終了時に panic するのを修正する
   - `run()` が `--duration` の経過より先に終了した場合も、`run()` の結果でプロセスを終了する
   - @melpon

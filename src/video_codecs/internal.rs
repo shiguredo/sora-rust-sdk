@@ -77,6 +77,16 @@ mod tests {
     }
 
     #[test]
+    fn internal_capability_has_no_parameters() {
+        // WebRTC 組み込み capability は追加の付属情報を持たないため None を返すことを確認する。
+        let capability = InternalVideoCodecCapability::new();
+        assert!(
+            capability.get_parameters().is_none(),
+            "InternalVideoCodecCapability は付属情報を持たないため None を返す必要があります"
+        );
+    }
+
+    #[test]
     fn internal_capability_creates_supported_encoder_and_decoder() {
         let capability = InternalVideoCodecCapability::new();
 

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use nojson::RawJsonOwned;
 use shiguredo_openh264::{
     Decoder, EncodeOptions, Encoder, EncoderConfig, Error as Openh264Error, FrameType,
     Openh264Library, RateControlMode, SliceMode,
@@ -21,6 +22,7 @@ use shiguredo_webrtc::{
 
 use crate::codec_direction::CodecDirection;
 use crate::error::Result;
+use crate::types::JsonString;
 use crate::video_codec::{SimulcastCapabilityHelper, codec_type_from_format};
 use crate::video_codec_capability::{VideoCodecCapability, VideoCodecImplementation};
 use crate::video_codecs::helpers;
@@ -528,6 +530,19 @@ impl VideoCodecCapability for Openh264VideoCodecCapability {
         VideoCodecImplementation::new("openh264", "OpenH264")
     }
 
+    /// 使用中の OpenH264 ライブラリのランタイムバージョンを `version`、
+    /// ライブラリのパスを `openh264_path` として返す。
+    fn get_parameters(&self) -> Option<JsonString> {
+        let version = self.library.runtime_version();
+        let path = self.library.path().to_string_lossy();
+        Some(JsonString::from(RawJsonOwned::json(|f| {
+            f.object(|f| {
+                f.member("version", version.as_str())?;
+                f.member("openh264_path", path.as_ref())
+            })
+        })))
+    }
+
     fn get_supported_formats(&self, _direction: CodecDirection) -> Vec<SdpVideoFormat> {
         openh264_supported_formats()
     }
@@ -605,6 +620,8 @@ mod tests {
     use super::*;
     use shiguredo_webrtc::{Environment, VideoFrameType};
 
+    use crate::testing::json_string_member;
+
     fn openh264_path() -> Option<String> {
         std::env::var("OPENH264_PATH").ok()
     }
@@ -678,6 +695,33 @@ mod tests {
             .as_ref(),
         );
         assert!(resolved_with_profile_level_id.is_some());
+    }
+
+    #[test]
+    fn openh264_capability_parameters_include_version_and_path() {
+        // OpenH264 ライブラリを読み込める環境で、
+        // ランタイムバージョンとライブラリのパスが取得できることを確認する。
+        let Some(path) = openh264_path() else {
+            println!("SKIP: OPENH264_PATH が設定されていません");
+            return;
+        };
+
+        let capability = Openh264VideoCodecCapability::new(&path)
+            .expect("Openh264VideoCodecCapability::new は成功するはずです");
+        let parameters = capability
+            .get_parameters()
+            .expect("OpenH264 は付属情報を返す必要があります");
+        let version = json_string_member(&parameters, "version");
+        let parameter_path = json_string_member(&parameters, "openh264_path");
+        assert_eq!(
+            version,
+            capability.library.runtime_version(),
+            "OpenH264 のランタイムバージョンが version として返される必要があります"
+        );
+        assert_eq!(
+            parameter_path, path,
+            "OpenH264 のライブラリパスが openh264_path として返される必要があります"
+        );
     }
 
     #[test]

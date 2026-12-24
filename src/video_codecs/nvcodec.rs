@@ -3,6 +3,7 @@
 //! `#[cfg(feature = "nvcodec")]` でのみコンパイルされる。
 use std::sync::{Arc, Mutex};
 
+use nojson::RawJsonOwned;
 use shiguredo_nvcodec::{
     Av1EncoderConfig, BufferFormat, CodecConfig, Decoder, DecoderCodec, DecoderConfig,
     EncodeOptions, Encoder, EncoderConfig, FnDecodeHandler, FnEncodeHandler, H264EncoderConfig,
@@ -23,6 +24,7 @@ use shiguredo_webrtc::{
 
 use crate::codec_direction::CodecDirection;
 use crate::error::{Error, Result};
+use crate::types::JsonString;
 use crate::video_codec::{SimulcastCapabilityHelper, codec_type_from_format};
 use crate::video_codec_capability::{VideoCodecCapability, VideoCodecImplementation};
 use crate::video_codecs::helpers;
@@ -720,6 +722,15 @@ impl VideoCodecCapability for NvCodecVideoCodecCapability {
         VideoCodecImplementation::new("nvcodec", "NVIDIA NVENC/NVDEC")
     }
 
+    /// この capability が使用する GPU のデバイス名を `nvcodec_gpu_device_name` として返す。
+    /// デバイス名を取得できない場合は `None` を返す。
+    fn get_parameters(&self) -> Option<JsonString> {
+        let device_name = shiguredo_nvcodec::device_name(self.device_id).ok()?;
+        Some(JsonString::from(RawJsonOwned::json(|f| {
+            f.object(|f| f.member("nvcodec_gpu_device_name", device_name.as_str()))
+        })))
+    }
+
     fn get_supported_formats(&self, direction: CodecDirection) -> Vec<SdpVideoFormat> {
         match direction {
             CodecDirection::Encoder => self.encoder_supported_formats.clone(),
@@ -769,6 +780,8 @@ mod tests {
     use super::*;
     use shiguredo_webrtc::{Environment, SdpVideoFormat};
 
+    use crate::testing::json_string_member;
+
     fn test_supported_formats(codec_types: &[VideoCodecType]) -> Vec<SdpVideoFormat> {
         let mut supported_formats = Vec::new();
         for codec_type in codec_types {
@@ -785,6 +798,22 @@ mod tests {
         )
         .expect("テスト用の NvCodecVideoCodecCapability の生成に失敗しました");
         assert_eq!(capability.get_implementation().name(), "nvcodec");
+    }
+
+    #[test]
+    fn nvcodec_capability_parameters_include_gpu_device_name() {
+        // CUDA が利用できる環境で、使用する GPU のデバイス名が取得できることを確認する。
+        let capability =
+            NvCodecVideoCodecCapability::new().expect("NVCodec capability の生成に失敗しました");
+        let parameters = capability
+            .get_parameters()
+            .expect("NVCodec は付属情報を返す必要があります");
+        let device_name = json_string_member(&parameters, "nvcodec_gpu_device_name");
+        assert_eq!(
+            device_name,
+            shiguredo_nvcodec::device_name(0).expect("NVCodec のデバイス名取得に失敗しました"),
+            "GPU のデバイス名が nvcodec_gpu_device_name として返される必要があります"
+        );
     }
 
     #[test]
