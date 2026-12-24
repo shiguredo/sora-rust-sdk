@@ -1,7 +1,7 @@
 # connect メッセージの audio_streaming_language_code に対応する
 
 - Created: 2026-12-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-24
 - Branch: feature/add-audio-streaming-language-code
 - Polished: {YYYY-MM-DD}
 
@@ -31,3 +31,14 @@ Sora の connect メッセージには `audio_streaming_language_code` があり
 - `src/signaling_types.rs` のテストで、connect メッセージの JSON を確認する
 - `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` が成功する
 - `CHANGES.md` の `## develop` に `[ADD]` が記載されている
+
+## 解決方法
+
+`SoraConnectionBuilder` に `audio_streaming_language_code` を追加し、connect メッセージに指定した文字列を含めるようにした。
+
+- `SoraConnectionBuilder::audio_streaming_language_code` を追加し、指定値を connect メッセージの `audio_streaming_language_code` に含める
+  - 未指定の場合は connect メッセージに `audio_streaming_language_code` を含めない
+  - 指定した文字列はそのまま送信する
+- `src/signaling_types.rs` の単体テストで、指定ありと指定なしの connect メッセージの JSON を確認する
+- `docs/SORA_CPP_SDK.md` の connect メッセージの表で `audio_streaming_language_code` を実装済みにする
+- `CHANGES.md` の `## develop` に `[ADD]` を記載する

@@ -330,6 +330,7 @@ pub(crate) enum OutgoingMessage {
         spotlight_focus_rid: Option<String>,
         spotlight_unfocus_rid: Option<String>,
         signaling_notify_metadata: Option<JsonString>,
+        audio_streaming_language_code: Option<String>,
         data_channels: Option<Vec<ConnectDataChannel>>,
         forwarding_filters: Option<Vec<ForwardingFilter>>,
         audio: Option<Audio>,
@@ -374,6 +375,7 @@ impl DisplayJson for OutgoingMessage {
                 spotlight_focus_rid,
                 spotlight_unfocus_rid,
                 signaling_notify_metadata,
+                audio_streaming_language_code,
                 data_channels,
                 forwarding_filters,
                 audio,
@@ -420,6 +422,12 @@ impl DisplayJson for OutgoingMessage {
                 }
                 if let Some(signaling_notify_metadata) = signaling_notify_metadata {
                     f.member("signaling_notify_metadata", signaling_notify_metadata)?;
+                }
+                if let Some(audio_streaming_language_code) = audio_streaming_language_code {
+                    f.member(
+                        "audio_streaming_language_code",
+                        audio_streaming_language_code,
+                    )?;
                 }
                 if let Some(data_channels) = data_channels {
                     f.member("data_channels", data_channels)?;
@@ -486,6 +494,7 @@ impl OutgoingMessage {
         spotlight_focus_rid: Option<String>,
         spotlight_unfocus_rid: Option<String>,
         signaling_notify_metadata: Option<JsonString>,
+        audio_streaming_language_code: Option<String>,
         data_channels: Option<Vec<ConnectDataChannel>>,
         forwarding_filters: Option<Vec<ForwardingFilter>>,
         audio: Option<Audio>,
@@ -509,6 +518,7 @@ impl OutgoingMessage {
             spotlight_focus_rid,
             spotlight_unfocus_rid,
             signaling_notify_metadata,
+            audio_streaming_language_code,
             data_channels,
             forwarding_filters,
             audio,
@@ -572,6 +582,35 @@ mod tests {
         );
     }
 
+    /// audio_streaming_language_code の指定有無を受け取って connect メッセージを生成する。
+    fn new_connect_message(audio_streaming_language_code: Option<&str>) -> OutgoingMessage {
+        // 出力結果を比較しやすくするため、必須フィールド以外は指定しない。
+        OutgoingMessage::new_connect(
+            "channel",
+            Role::SendRecv,
+            None,
+            None,
+            false,
+            "sora-client".to_string(),
+            "libwebrtc".to_string(),
+            "environment".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            audio_streaming_language_code.map(str::to_string),
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
     #[test]
     fn close_accepts_code_1000_with_reason() {
         assert_close_parsed(
@@ -623,6 +662,28 @@ mod tests {
     #[test]
     fn close_rejects_non_string_reason() {
         assert_close_parse_failed(r#"{"type":"close","code":1000,"reason":12345}"#);
+    }
+
+    /// audio_streaming_language_code を指定した場合に connect メッセージへ含まれることを確認する。
+    #[test]
+    fn connect_includes_audio_streaming_language_code() {
+        let text = Json(new_connect_message(Some("ja-JP"))).to_string();
+        assert_eq!(
+            text,
+            r#"{"type":"connect","channel_id":"channel","role":"sendrecv","sora_client":"sora-client","libwebrtc":"libwebrtc","environment":"environment","audio_streaming_language_code":"ja-JP"}"#,
+            "connect メッセージに audio_streaming_language_code が含まれません"
+        );
+    }
+
+    /// audio_streaming_language_code を指定しない場合に connect メッセージへ含まれないことを確認する。
+    #[test]
+    fn connect_omits_audio_streaming_language_code_when_none() {
+        let text = Json(new_connect_message(None)).to_string();
+        assert_eq!(
+            text,
+            r#"{"type":"connect","channel_id":"channel","role":"sendrecv","sora_client":"sora-client","libwebrtc":"libwebrtc","environment":"environment"}"#,
+            "connect メッセージに audio_streaming_language_code が含まれています"
+        );
     }
 
     /// Disconnect メッセージが `{"type":"disconnect","reason":"NO-ERROR"}` にシリアライズされることを確認する。
