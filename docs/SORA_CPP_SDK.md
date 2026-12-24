@@ -29,7 +29,7 @@ Sora C++ SDK に対する Sora Rust SDK の実装状況をまとめる。
 | `spotlight_focus_rid` | o | o | |
 | `spotlight_unfocus_rid` | o | o | |
 | `signaling_notify_metadata` | o | o | |
-| `audio_streaming_language_code` | o | 未実装 | |
+| `audio_streaming_language_code` | o | o | |
 | `data_channels` | o | o | ユーザー定義の DataChannel |
 | `forwarding_filter` | o | 対象外 | Sora で廃止済みのため実装しない |
 | `forwarding_filters` | o | o | |
