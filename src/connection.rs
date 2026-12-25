@@ -1628,6 +1628,7 @@ impl SoraConnection {
                                     );
                                     rtc_log_info!("Received redirect message: {}", location);
                                     redirect_location = Some(location);
+                                    handle_remaining_websocket_events(ws, handler);
                                     break;
                                 }
                                 IncomingMessageData::Close { code, reason } => {
@@ -1639,6 +1640,7 @@ impl SoraConnection {
                                         &mut disconnect_reason,
                                         DisconnectReason::ServerClose { code, reason },
                                     );
+                                    handle_remaining_websocket_events(ws, handler);
                                     break;
                                 }
                             }
@@ -3788,6 +3790,20 @@ async fn read_websocket<R: RandomSource>(
     Ok(WebSocketReadOutcome::Data)
 }
 
+/// セッション終了後に残っている WebSocket イベントから Close フレームだけを処理する。
+///
+/// Close フレーム以外のイベントは捨てる。
+fn handle_remaining_websocket_events<R: RandomSource>(
+    ws: &mut SignalingWebSocket<R>,
+    handler: &mut dyn SoraConnectionEventHandler,
+) {
+    while let Some(event) = ws.poll_event() {
+        if let ConnectionEvent::Close { code, reason } = event {
+            ws.handle_close_frame(handler, code.map(|c| c.0), reason);
+        }
+    }
+}
+
 /// close handshake の動作を指定するオプション。
 #[derive(Debug, Clone, Copy)]
 struct CloseWebSocketHandshakeOptions {
@@ -4586,6 +4602,234 @@ mod tests {
             ),
             "ローカルクローズの完了時は SelfClosed を通知する必要があります"
         );
+    }
+
+    /// セッション終了のメッセージと Close フレームが同じ受信バッファに含まれる場合でも、
+    /// 残りの WebSocket イベントを処理して Close フレームを通知することを確認する。
+    #[tokio::test]
+    async fn remaining_websocket_events_notify_close_frame_in_same_buffer() {
+        let TestWebSocketPair {
+            mut client_ws,
+            mut server_ws,
+            ..
+        } = establish_test_websocket_pair().await;
+
+        // ハンドシェイク完了時のイベントを処理してから、リダイレクトのメッセージを読み込む。
+        while client_ws.poll_event().is_some() {}
+
+        let redirect_message = r#"{"type":"redirect","location":"ws://127.0.0.1:1/signaling"}"#;
+        server_ws
+            .send_text(redirect_message)
+            .expect("redirect メッセージの送信に失敗しました");
+        server_ws
+            .close(CloseCode::NORMAL, "TYPE-DISCONNECT")
+            .expect("Close フレームの送信に失敗しました");
+
+        let mut server_data = Vec::new();
+        while let Some(output) = server_ws.poll_output() {
+            if let ConnectionOutput::SendData(data) = output {
+                server_data.extend_from_slice(&data);
+            }
+        }
+        assert!(
+            !server_data.is_empty(),
+            "redirect メッセージと Close フレームが生成されませんでした"
+        );
+        client_ws
+            .feed_recv_buf(&server_data, now().expect("現在時刻の取得に失敗しました"))
+            .expect("受信データの処理に失敗しました");
+
+        let event = client_ws
+            .poll_event()
+            .expect("redirect メッセージのイベントがありません");
+        assert!(
+            matches!(event, ConnectionEvent::TextMessage(_)),
+            "最初のイベントは redirect メッセージである必要があります"
+        );
+
+        let mut handler = RecordingHandler::default();
+        assert!(
+            handler.websocket_close_events.is_empty(),
+            "Close フレームを処理する前に通知してはいけません"
+        );
+        handle_remaining_websocket_events(&mut client_ws, &mut handler);
+        assert_eq!(
+            handler.websocket_close_events.len(),
+            1,
+            "残りの Close フレームが捨てられてはいけません"
+        );
+        assert!(
+            matches!(
+                &handler.websocket_close_events[0],
+                WebSocketCloseReason::CloseFrame { code: Some(1000), reason }
+                    if reason == "TYPE-DISCONNECT"
+            ),
+            "Close フレームの code と reason が通知される必要があります"
+        );
+    }
+
+    /// Sora の close メッセージと WebSocket の Close フレームが同じ受信バッファに
+    /// 含まれる場合でも、Close フレームを通知することを確認する。
+    #[tokio::test]
+    async fn server_close_message_and_close_frame_in_same_read_notify_close_frame() {
+        struct CloseRecordingHandler {
+            close_tx: mpsc::UnboundedSender<WebSocketCloseReason>,
+        }
+
+        impl SoraConnectionEventHandler for CloseRecordingHandler {
+            fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
+                let _ = self.close_tx.send(reason);
+            }
+        }
+
+        let (close_tx, mut close_rx) = mpsc::unbounded_channel();
+        let (mut connection, _handle) = build_test_connection(CloseRecordingHandler { close_tx });
+        let mut handler = connection
+            .config
+            .event_handler
+            .take()
+            .expect("event_handler が設定されていません");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TCP リスナーの起動に失敗しました");
+        let addr = listener
+            .local_addr()
+            .expect("リスナーアドレスの取得に失敗しました");
+        let client_tcp = TcpStream::connect(addr)
+            .await
+            .expect("クライアント側 TCP の接続に失敗しました");
+        let (timer_tx, timer_rx) = mpsc::channel::<TimerId>(16);
+        let mut timers = TimerManager::new(timer_tx);
+        let mut client_stream = ClientStream::new_plain(client_tcp);
+        let options = ClientConnectionOptions::new("127.0.0.1", "/signaling");
+        let mut client_ws =
+            SignalingWebSocket::new(WebSocketClientConnection::new(options, SecureRandom::new()));
+        client_ws
+            .connect()
+            .expect("WebSocket クライアントの接続開始に失敗しました");
+
+        let server_task = tokio::spawn(async move {
+            let (mut server_tcp, _) = listener
+                .accept()
+                .await
+                .expect("サーバー側 TCP の受付に失敗しました");
+            let mut server_ws = WebSocketServerConnection::new(ServerConnectionOptions::new());
+            let mut buf = vec![0u8; 8192];
+            loop {
+                let n = server_tcp
+                    .read(&mut buf)
+                    .await
+                    .expect("サーバー側の読み込みに失敗しました");
+                assert!(n > 0, "ハンドシェイクリクエストが届きませんでした");
+                server_ws
+                    .feed_recv_buf(&buf[..n])
+                    .expect("ハンドシェイクリクエストの処理に失敗しました");
+                if server_ws.handshake_request().is_some() {
+                    break;
+                }
+            }
+            server_ws
+                .accept_handshake_auto()
+                .expect("ハンドシェイクの自動受理に失敗しました");
+            while let Some(output) = server_ws.poll_output() {
+                if let ConnectionOutput::SendData(data) = output {
+                    server_tcp
+                        .write_all(&data)
+                        .await
+                        .expect("101 応答の送信に失敗しました");
+                }
+            }
+
+            loop {
+                let n = server_tcp
+                    .read(&mut buf)
+                    .await
+                    .expect("connect メッセージの読み込みに失敗しました");
+                assert!(n > 0, "connect メッセージが届きませんでした");
+                server_ws
+                    .feed_recv_buf(&buf[..n])
+                    .expect("connect メッセージの処理に失敗しました");
+                let mut received = false;
+                while let Some(event) = server_ws.poll_event() {
+                    if matches!(event, ConnectionEvent::TextMessage(_)) {
+                        received = true;
+                    }
+                }
+                if received {
+                    break;
+                }
+            }
+
+            server_ws
+                .send_text(r#"{"type":"close","code":1000,"reason":"DISCONNECTED-API"}"#)
+                .expect("close メッセージの送信に失敗しました");
+            server_ws
+                .close(CloseCode::NORMAL, "TYPE-DISCONNECT")
+                .expect("Close フレームの送信に失敗しました");
+            let mut data = Vec::new();
+            while let Some(output) = server_ws.poll_output() {
+                if let ConnectionOutput::SendData(bytes) = output {
+                    data.extend_from_slice(&bytes);
+                }
+            }
+            server_tcp
+                .write_all(&data)
+                .await
+                .expect("close メッセージと Close フレームの送信に失敗しました");
+
+            let n = tokio::time::timeout(Duration::from_secs(5), server_tcp.read(&mut buf))
+                .await
+                .expect("Close 応答の受信がタイムアウトしました")
+                .expect("Close 応答の読み込みに失敗しました");
+            assert!(n > 0, "Close 応答が届きませんでした");
+            server_ws
+                .feed_recv_buf(&buf[..n])
+                .expect("Close 応答の処理に失敗しました");
+            assert_eq!(
+                server_ws.state(),
+                ConnectionState::Closed,
+                "サーバー側の close handshake が完了する必要があります"
+            );
+        });
+
+        flush_ws_output(&mut client_ws, &mut client_stream, &mut timers)
+            .await
+            .expect("ハンドシェイクリクエストの送信に失敗しました");
+
+        let result = connection
+            .run_loop(
+                &mut *handler,
+                &mut client_ws,
+                client_stream,
+                timers,
+                timer_rx,
+            )
+            .await;
+        assert!(
+            matches!(
+                &result,
+                Ok(DisconnectReason::ServerClose { code, reason })
+                    if *code == 1000 && reason == "DISCONNECTED-API"
+            ),
+            "終了理由が ServerClose ではありません: {result:?}"
+        );
+        let close_reason = close_rx
+            .try_recv()
+            .expect("on_websocket_close が通知されませんでした");
+        assert!(
+            matches!(
+                &close_reason,
+                WebSocketCloseReason::CloseFrame { code: Some(1000), reason }
+                    if reason == "TYPE-DISCONNECT"
+            ),
+            "Close フレームの code と reason が通知される必要があります"
+        );
+        assert!(
+            matches!(close_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "on_websocket_close は 1 回だけ通知される必要があります"
+        );
+        server_task.await.expect("サーバータスクが panic しました");
     }
 
     #[test]
