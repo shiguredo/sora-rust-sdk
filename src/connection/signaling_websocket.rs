@@ -155,22 +155,35 @@ impl<R: RandomSource> SignalingWebSocket<R> {
 
     /// WebSocket を自発的に閉じ始める。
     ///
-    /// WebSocket が `Connected` の場合は Close フレームを送信し、close handshake の
-    /// 完了を呼び出し元が待つ必要があるため `true` を返す。`Connected` でない場合は、
-    /// 確立済みで未通知なら [WebSocketCloseReason::Error] で [Error::WebSocketEof] を
-    /// 通知し、`false` を返す。
+    /// `Connected` なら Close フレームを送信して `true` を返す。`Closing` なら
+    /// Close フレームを再送せず `true` を返す。それ以外の状態では、確立済みで
+    /// 未通知なら [Error::WebSocketEof] を通知して `false` を返す。
     pub(super) fn start_local_close(
         &mut self,
         handler: &mut dyn SoraConnectionEventHandler,
         close_reason: &str,
     ) -> Result<bool> {
-        if !self.is_connected() {
-            self.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
+        if matches!(
+            self.lifecycle,
+            WebSocketLifecycle::Notified | WebSocketLifecycle::Detached
+        ) {
             return Ok(false);
         }
-        self.lifecycle = WebSocketLifecycle::LocalClosing;
-        self.close(CloseCode::NORMAL, close_reason)?;
-        Ok(true)
+        match self.connection.state() {
+            ConnectionState::Connected => {
+                self.lifecycle = WebSocketLifecycle::LocalClosing;
+                self.close(CloseCode::NORMAL, close_reason)?;
+                Ok(true)
+            }
+            ConnectionState::Closing => {
+                self.lifecycle = WebSocketLifecycle::LocalClosing;
+                Ok(true)
+            }
+            _ => {
+                self.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
+                Ok(false)
+            }
+        }
     }
 
     /// WebSocket を run ループから切り離す。

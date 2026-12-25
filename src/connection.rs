@@ -3838,8 +3838,9 @@ async fn wait_websocket_close<R: RandomSource>(
 /// 受信せずに EOF で閉じた場合は [WebSocketCloseReason::Error] で [Error::WebSocketEof]、
 /// タイムアウトした場合は [WebSocketCloseReason::Error] で
 /// [Error::WebSocketCloseTimeout]、I/O エラーが発生した場合は
-/// [WebSocketCloseReason::Error] でそのエラーを通知する。WebSocket がすでに
-/// `Connected` でない場合は Close フレームを送信せず、確立済みで未通知なら
+/// [WebSocketCloseReason::Error] でそのエラーを通知する。`Connected` なら Close
+/// フレームを送信し、`Closing` なら送信済みの close handshake を待つ。それ以外の
+/// 状態では Close フレームを送信せず、確立済みで未通知なら
 /// [WebSocketCloseReason::Error] で [Error::WebSocketEof] を通知する。
 async fn close_websocket_locally<R: RandomSource>(
     ws: &mut SignalingWebSocket<R>,
@@ -3881,11 +3882,11 @@ async fn close_websocket_locally<R: RandomSource>(
 
 /// WebSocket 接続の close handshake を実行する。
 ///
-/// WebSocket が `Connected` の場合のみ Close フレーム (NORMAL, "shutdown") を送信し、
-/// 相手からの Close フレームまたは TCP の EOF を待って接続を終了する。Close フレーム
-/// の送受信が完了するか相手が EOF を返すと `Ok(())` を返す。
+/// `Connected` なら Close フレーム (NORMAL, "shutdown") を送信し、`Connected` か
+/// `Closing` なら相手からの Close フレームまたは TCP の EOF を待って接続を終了する。
+/// Close フレームの送受信が完了するか相手が EOF を返すと `Ok(())` を返す。
 ///
-/// WebSocket が `Connected` 以外の場合は Close フレームを送信せず、確立済みで
+/// `Connected` でも `Closing` でもない場合は Close フレームを送信せず、確立済みで
 /// 未通知なら [WebSocketCloseReason::Error] で [Error::WebSocketEof] を通知して
 /// `Ok(())` を返す。
 ///
@@ -3911,48 +3912,53 @@ async fn close_websocket_handshake<R: RandomSource>(
     handler: &mut dyn SoraConnectionEventHandler,
     options: CloseWebSocketHandshakeOptions,
 ) -> Result<()> {
-    if ws.is_connected() {
-        if let Err(e) = ws.close(CloseCode::NORMAL, "shutdown") {
-            if options.absorb_errors {
-                rtc_log_warning!("WebSocket close handshake failed: {}", e);
-                ws.finish(handler, WebSocketCloseReason::Error(e));
-                return Ok(());
-            }
-            return Err(e);
-        }
-        return match wait_websocket_close(ws, stream, timers, handler, options.timeout).await {
-            Ok(()) | Err(Error::WebSocketEof) => {
-                ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
-                Ok(())
-            }
-            Err(Error::WebSocketCloseTimeout) => {
-                rtc_log_warning!("WebSocket close timed out");
-                ws.finish(
-                    handler,
-                    WebSocketCloseReason::Error(Error::WebSocketCloseTimeout),
-                );
-                Ok(())
-            }
-            Err(e) => {
+    match ws.state() {
+        ConnectionState::Connected => {
+            if let Err(e) = ws.close(CloseCode::NORMAL, "shutdown") {
                 if options.absorb_errors {
                     rtc_log_warning!("WebSocket close handshake failed: {}", e);
                     ws.finish(handler, WebSocketCloseReason::Error(e));
-                    Ok(())
-                } else {
-                    Err(e)
+                    return Ok(());
                 }
+                return Err(e);
             }
-        };
+        }
+        ConnectionState::Closing => {}
+        _ => {
+            ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
+            return Ok(());
+        }
     }
-    // Close フレームを受信せずに切断した場合も、WebSocket が確立済みなら通知する。
-    ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
-    Ok(())
+    match wait_websocket_close(ws, stream, timers, handler, options.timeout).await {
+        Ok(()) | Err(Error::WebSocketEof) => {
+            ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
+            Ok(())
+        }
+        Err(Error::WebSocketCloseTimeout) => {
+            rtc_log_warning!("WebSocket close timed out");
+            ws.finish(
+                handler,
+                WebSocketCloseReason::Error(Error::WebSocketCloseTimeout),
+            );
+            Ok(())
+        }
+        Err(e) => {
+            if options.absorb_errors {
+                rtc_log_warning!("WebSocket close handshake failed: {}", e);
+                ws.finish(handler, WebSocketCloseReason::Error(e));
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use shiguredo_webrtc::{IceCandidate, MediaType, RtpTransceiverDirection, RtpTransceiverInit};
+    use shiguredo_websocket::{ServerConnectionOptions, WebSocketServerConnection};
 
     fn proxy_info_with_url(url: String) -> ProxyInfo {
         ProxyInfo {
@@ -4319,33 +4325,17 @@ mod tests {
         assert!(result.is_ok(), "now() は Ok を返す必要があります");
     }
 
-    /// ユーザー主導の切断の close handshake が、サーバー側から RST で切断された
-    /// dead socket への書き込みで I/O エラーになっても `Ok(())` を返すべきことを
-    /// 検証する。あわせて I/O エラーで切断された場合も `on_websocket_close` が
-    /// `WebSocketCloseReason::Error` で 1 回通知されることを確認する。
-    ///
-    /// e2e-tests/tests/messaging.rs の `test_messaging_sendrecv` で macOS self-hosted の
-    /// CI に一度だけ観測された「クライアント 2 の disconnect が
-    /// `Io(Os { code: 32, kind: BrokenPipe, message: "Broken pipe" })` で失敗する」
-    /// 現象の再現を意図する。
-    ///
-    /// クライアント 1 の切断を契機にサーバーがクライアント 2 の WebSocket を
-    /// RST で切断すると、クライアント 2 の run ループはそれを検知する前に
-    /// disconnect コマンドで抜けて close handshake に入る。このとき
-    /// ユーザー主導の切断では close handshake の書き込みエラーを warning に落として
-    /// `Ok(())` を返す必要がある。
-    ///
-    /// 本テストは実 WebSocket コネクションをローカルの TCP 上で確立し、
-    /// サーバー側ソケットを RST で切断してから `close_websocket_handshake` を
-    /// 実行することで、この経路を決定的に再現する。ユーザー主導の切断は
-    /// `absorb_errors=true` で表す。モックやスタブは使わない。
-    #[tokio::test]
-    async fn close_websocket_handshake_does_not_fail_user_disconnect_on_dead_socket() {
-        use shiguredo_websocket::{
-            ConnectionOutput, ServerConnectionOptions, WebSocketServerConnection,
-        };
+    struct TestWebSocketPair {
+        client_stream: ClientStream,
+        client_ws: SignalingWebSocket<SecureRandom>,
+        server_tcp: TcpStream,
+        server_ws: WebSocketServerConnection,
+        timers: TimerManager,
+        timer_rx: mpsc::Receiver<TimerId>,
+    }
 
-        // 実 TCP ペアを用意する。
+    /// 実 TCP 上でハンドシェイクを完了したクライアントとサーバーの接続を返す。
+    async fn establish_test_websocket_pair() -> TestWebSocketPair {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("TCP リスナーの起動に失敗しました");
@@ -4359,9 +4349,7 @@ mod tests {
             .accept()
             .await
             .expect("サーバー側 TCP の受付に失敗しました");
-
-        // クライアント側の WebSocket を Connected まで駆動する。
-        let (timer_tx, _timer_rx) = mpsc::channel::<TimerId>(16);
+        let (timer_tx, timer_rx) = mpsc::channel::<TimerId>(16);
         let mut timers = TimerManager::new(timer_tx);
         let mut client_stream = ClientStream::new_plain(client_tcp);
         let options = ClientConnectionOptions::new("127.0.0.1", "/signaling");
@@ -4370,12 +4358,10 @@ mod tests {
         client_ws
             .connect()
             .expect("WebSocket クライアントの接続開始に失敗しました");
-        // ハンドシェイクリクエストを送信する。
         flush_ws_output(&mut client_ws, &mut client_stream, &mut timers)
             .await
             .expect("ハンドシェイクリクエストの送信に失敗しました");
 
-        // サーバー側でリクエストを読み、自動受理して 101 応答を返す。
         let mut server_ws = WebSocketServerConnection::new(ServerConnectionOptions::new());
         let mut buf = vec![0u8; 8192];
         loop {
@@ -4403,7 +4389,6 @@ mod tests {
             }
         }
 
-        // クライアント側で 101 応答を読み、Connected になることを確認する。
         let n = client_stream
             .read(&mut buf)
             .await
@@ -4417,7 +4402,42 @@ mod tests {
             ConnectionState::Connected,
             "WebSocket クライアントが Connected になっていません"
         );
-        client_ws.mark_connected();
+
+        TestWebSocketPair {
+            client_stream,
+            client_ws,
+            server_tcp,
+            server_ws,
+            timers,
+            timer_rx,
+        }
+    }
+
+    /// ユーザー主導の切断の close handshake が、サーバー側から RST で切断された
+    /// dead socket への書き込みで I/O エラーになっても `Ok(())` を返すべきことを
+    /// 検証する。あわせて I/O エラーで切断された場合も `on_websocket_close` が
+    /// `WebSocketCloseReason::Error` で 1 回通知されることを確認する。
+    ///
+    /// クライアント 1 の切断を契機にサーバーがクライアント 2 の WebSocket を
+    /// RST で切断すると、クライアント 2 の run ループはそれを検知する前に
+    /// disconnect コマンドで抜けて close handshake に入る。このとき
+    /// ユーザー主導の切断では close handshake の書き込みエラーを warning に落として
+    /// `Ok(())` を返す必要がある。
+    ///
+    /// 本テストは実 WebSocket コネクションをローカルの TCP 上で確立し、
+    /// サーバー側ソケットを RST で切断してから `close_websocket_handshake` を
+    /// 実行することで、この経路を決定的に再現する。ユーザー主導の切断は
+    /// `absorb_errors=true` で表す。モックやスタブは使わない。
+    #[tokio::test]
+    async fn close_websocket_handshake_does_not_fail_user_disconnect_on_dead_socket() {
+        let TestWebSocketPair {
+            mut client_stream,
+            mut client_ws,
+            server_tcp,
+            server_ws,
+            mut timers,
+            timer_rx: _timer_rx,
+        } = establish_test_websocket_pair().await;
 
         // サーバー側ソケットを SO_LINGER=0 付きでクローズし、RST で切断する。
         let std_server = server_tcp
@@ -4463,6 +4483,99 @@ mod tests {
                     )
             ),
             "I/O エラーで切断された場合は Error で 1 回通知する"
+        );
+    }
+
+    /// `Closing` 状態の close handshake が相手の Close 応答を待ち、完了時に
+    /// `SelfClosed` を通知することを確認する。
+    #[tokio::test]
+    async fn close_websocket_handshake_waits_for_closing_handshake() {
+        let TestWebSocketPair {
+            mut client_stream,
+            mut client_ws,
+            mut server_tcp,
+            mut server_ws,
+            mut timers,
+            timer_rx: _timer_rx,
+        } = establish_test_websocket_pair().await;
+        let mut handler = RecordingHandler::default();
+
+        assert!(
+            client_ws
+                .start_local_close(&mut handler, "test")
+                .expect("ローカルクローズの開始に失敗しました")
+        );
+        assert_eq!(
+            client_ws.state(),
+            ConnectionState::Closing,
+            "Close フレーム送信後は Closing になる必要があります"
+        );
+        // すでに Closing のときに再度ローカルクローズを要求しても通知しない。
+        assert!(
+            client_ws
+                .start_local_close(&mut handler, "test")
+                .expect("ローカルクローズの再要求に失敗しました")
+        );
+        assert!(
+            handler.websocket_close_events.is_empty(),
+            "close handshake 完了前に通知してはいけません"
+        );
+
+        flush_ws_output(&mut client_ws, &mut client_stream, &mut timers)
+            .await
+            .expect("Close フレームの送信に失敗しました");
+
+        let mut buf = vec![0u8; 8192];
+        let n = server_tcp
+            .read(&mut buf)
+            .await
+            .expect("サーバー側の読み込みに失敗しました");
+        assert!(n > 0, "Close フレームが届きませんでした");
+        server_ws
+            .feed_recv_buf(&buf[..n])
+            .expect("Close フレームの処理に失敗しました");
+        let mut reply = Vec::new();
+        while let Some(output) = server_ws.poll_output() {
+            if let ConnectionOutput::SendData(data) = output {
+                reply.extend_from_slice(&data);
+            }
+        }
+        assert!(!reply.is_empty(), "Close 応答が生成されませんでした");
+        drop(server_ws);
+
+        let server_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut server_tcp = server_tcp;
+            server_tcp
+                .write_all(&reply)
+                .await
+                .expect("Close 応答の送信に失敗しました");
+        });
+
+        let result = close_websocket_handshake(
+            &mut client_ws,
+            &mut client_stream,
+            &mut timers,
+            &mut handler,
+            CloseWebSocketHandshakeOptions {
+                absorb_errors: false,
+                timeout: Duration::from_secs(2),
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "close handshake が失敗しました: {result:?}");
+        server_task.await.expect("サーバータスクが panic しました");
+        assert_eq!(
+            handler.websocket_close_events.len(),
+            1,
+            "on_websocket_close は 1 回だけ通知される必要があります"
+        );
+        assert!(
+            matches!(
+                &handler.websocket_close_events[0],
+                WebSocketCloseReason::SelfClosed
+            ),
+            "ローカルクローズの完了時は SelfClosed を通知する必要があります"
         );
     }
 
