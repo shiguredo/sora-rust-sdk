@@ -6954,11 +6954,16 @@ mod tests {
     /// Sora の candidate メッセージには sdpMid と sdpMLineIndex が含まれないため、
     /// m 行が 1 つだけの SDP を扱うこのテストでは "0" と 0 に固定する。
     fn parse_candidate_message(text: &str) -> Option<(String, i32, String)> {
-        let key = "\"candidate\":\"";
-        let start = text.find(key)? + key.len();
-        let rest = &text[start..];
-        let end = rest.find('"')?;
-        Some(("0".to_string(), 0, rest[..end].to_string()))
+        let json = nojson::RawJson::parse(text).ok()?;
+        let candidate: String = json
+            .value()
+            .to_member("candidate")
+            .ok()?
+            .required()
+            .ok()?
+            .try_into()
+            .ok()?;
+        Some(("0".to_string(), 0, candidate))
     }
 
     /// `from` のイベントを 1 つ処理する。

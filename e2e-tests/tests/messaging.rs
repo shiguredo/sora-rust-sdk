@@ -3,7 +3,7 @@ use std::time::Duration;
 use e2e_tests::{
     FakeVideoCapturer, FakeVideoCapturerConfig, SoraTestConnection,
     build_metadata_with_access_token, build_sender_tracks, generate_channel_id, load_env,
-    secret_key, signaling_urls,
+    secret_key, signaling_message_type, signaling_urls,
 };
 use sora_sdk::{
     ConnectDataChannel, Role, SignalingDirection, SignalingType, SoraConnectionContext,
@@ -88,7 +88,7 @@ async fn test_messaging_sendrecv() {
             |signaling_type, direction, text| {
                 signaling_type == SignalingType::DataChannel
                     && direction == SignalingDirection::Received
-                    && text.contains("re-offer")
+                    && signaling_message_type(text).as_deref() == Some("re-offer")
             },
             Duration::from_secs(15),
         )
@@ -99,7 +99,7 @@ async fn test_messaging_sendrecv() {
             |signaling_type, direction, text| {
                 signaling_type == SignalingType::DataChannel
                     && direction == SignalingDirection::Sent
-                    && text.contains("re-answer")
+                    && signaling_message_type(text).as_deref() == Some("re-answer")
             },
             Duration::from_secs(15),
         )

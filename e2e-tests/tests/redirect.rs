@@ -2,11 +2,43 @@ use std::time::Duration;
 
 use e2e_tests::{
     SoraTestConnection, SoraTestEvent, build_metadata_with_access_token, generate_access_token,
-    generate_channel_id, load_env, secret_key, signaling_urls,
+    generate_channel_id, load_env, secret_key, signaling_message_type, signaling_urls,
 };
+use nojson::RawJson;
 use sora_sdk::{
     Role, SignalingDirection, SignalingType, SoraConnectionContext, WebSocketCloseReason,
 };
+
+/// connect メッセージの `redirect` が true かどうかを判定する。
+///
+/// JSON でない場合、`type` が connect でない場合、`redirect` が真偽値でない場合は
+/// false を返す。
+fn is_redirect_connect(text: &str) -> bool {
+    let Ok(json) = RawJson::parse(text) else {
+        return false;
+    };
+    let value = json.value();
+    let message_type: String = match value
+        .to_member("type")
+        .and_then(|v| v.required())
+        .and_then(|v| v.try_into())
+    {
+        Ok(message_type) => message_type,
+        Err(_) => return false,
+    };
+    if message_type != "connect" {
+        return false;
+    }
+    let redirect: bool = match value
+        .to_member("redirect")
+        .and_then(|v| v.required())
+        .and_then(|v| v.try_into())
+    {
+        Ok(redirect) => redirect,
+        Err(_) => return false,
+    };
+    redirect
+}
 
 /// redirect メッセージを受信して再接続できることを確認する。
 ///
@@ -64,8 +96,7 @@ async fn test_redirect() {
             |signaling_type, direction, text| {
                 signaling_type == SignalingType::WebSocket
                     && direction == SignalingDirection::Received
-                    && (text.contains("\"type\":\"redirect\"")
-                        || text.contains("\"type\": \"redirect\""))
+                    && signaling_message_type(text).as_deref() == Some("redirect")
             },
             Duration::from_secs(10),
         )
@@ -77,9 +108,7 @@ async fn test_redirect() {
             |signaling_type, direction, text| {
                 signaling_type == SignalingType::WebSocket
                     && direction == SignalingDirection::Sent
-                    && (text.contains("\"type\":\"connect\"")
-                        || text.contains("\"type\": \"connect\""))
-                    && (text.contains("\"redirect\":true") || text.contains("\"redirect\": true"))
+                    && is_redirect_connect(text)
             },
             Duration::from_secs(10),
         )
@@ -91,7 +120,7 @@ async fn test_redirect() {
             |signaling_type, direction, text| {
                 signaling_type == SignalingType::WebSocket
                     && direction == SignalingDirection::Received
-                    && (text.contains("\"type\":\"offer\"") || text.contains("\"type\": \"offer\""))
+                    && signaling_message_type(text).as_deref() == Some("offer")
             },
             Duration::from_secs(10),
         )

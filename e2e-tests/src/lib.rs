@@ -86,6 +86,21 @@ pub fn signaling_urls() -> Result<Vec<String>> {
     Ok(value.split(',').map(|s| s.trim().to_string()).collect())
 }
 
+/// シグナリングメッセージの JSON から `type` を取得する。
+///
+/// JSON でない場合や `type` が文字列でない場合は `None` を返す。
+pub fn signaling_message_type(text: &str) -> Option<String> {
+    let json = RawJson::parse(text).ok()?;
+    let value = json.value();
+    value
+        .to_member("type")
+        .ok()?
+        .required()
+        .ok()?
+        .try_into()
+        .ok()
+}
+
 /// チャネル ID を生成する。
 pub fn generate_channel_id() -> String {
     let prefix = env::var("TEST_CHANNEL_ID_PREFIX").unwrap_or_else(|_| "e2e-test".to_string());

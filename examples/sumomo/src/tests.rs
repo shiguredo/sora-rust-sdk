@@ -320,10 +320,24 @@ fn h264_params_from_mp4_passthrough_fills_profile_level_id() {
         Some(params),
     )
     .expect("h264 Video を生成できるはずです");
-    let json = nojson::Json(&video).to_string();
-    assert!(
-        json.contains("\"h264_params\"") && json.contains("\"profile_level_id\":\"640015\""),
-        "connect 用 Video JSON に h264_params.profile_level_id が含まれるべき: {json}"
+    let json_text = nojson::Json(&video).to_string();
+    let json =
+        nojson::RawJson::parse(&json_text).expect("connect 用 Video JSON のパースに失敗しました");
+    let profile_level_id: String = json
+        .value()
+        .to_member("h264_params")
+        .expect("connect 用 Video JSON に h264_params がありません")
+        .required()
+        .expect("connect 用 Video JSON に h264_params がありません")
+        .to_member("profile_level_id")
+        .expect("h264_params に profile_level_id がありません")
+        .required()
+        .expect("h264_params に profile_level_id がありません")
+        .try_into()
+        .expect("h264_params.profile_level_id が文字列ではありません");
+    assert_eq!(
+        profile_level_id, "640015",
+        "connect 用 Video JSON に h264_params.profile_level_id が含まれるべきです"
     );
     drop(reader);
     let _ = std::fs::remove_file(&path);
