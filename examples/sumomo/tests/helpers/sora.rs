@@ -48,7 +48,10 @@ pub fn signaling_urls() -> Vec<String> {
     let value =
         std::env::var("TEST_SIGNALING_URLS").expect("TEST_SIGNALING_URLS が設定されていません");
     let urls: Vec<String> = value.split(',').map(|s| s.trim().to_string()).collect();
-    assert!(!urls.is_empty(), "TEST_SIGNALING_URLS が空です");
+    assert!(
+        urls.iter().all(|url| !url.is_empty()),
+        "TEST_SIGNALING_URLS に空の URL が含まれています"
+    );
     urls
 }
 
