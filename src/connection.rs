@@ -1200,51 +1200,34 @@ impl SoraConnection {
             );
 
             tokio::select! {
-                read = stream.read(&mut buf), if !ws.is_detached() => {
-                    // ピアが close_notify を送らずに TCP を閉じた場合 UnexpectedEof になるため、
-                    // n == 0 と同じ「相手から切られた」扱いに合流させる。
-                    let n = match read {
-                        Ok(n) => n,
-                        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => 0,
+                read = read_websocket(ws, &mut stream, &mut buf), if !ws.is_detached() => {
+                    match read {
+                        Ok(WebSocketReadOutcome::Eof) => {
+                            if switched_ignore_disconnect_websocket && use_data_channel_signaling {
+                                rtc_log_info!("WebSocket closed; continuing DataChannel signaling");
+                                ws.detach(
+                                    &mut *handler,
+                                    WebSocketCloseReason::Error(Error::WebSocketEof),
+                                );
+                                continue;
+                            } else {
+                                rtc_log_info!("Connection closed");
+                                ws.finish(
+                                    &mut *handler,
+                                    WebSocketCloseReason::Error(Error::WebSocketEof),
+                                );
+                                set_disconnect_reason(
+                                    &mut disconnect_reason,
+                                    websocket_closed_without_close_frame(),
+                                );
+                                break;
+                            }
+                        }
+                        Ok(WebSocketReadOutcome::Data) => {}
                         Err(e) => {
                             if switched_ignore_disconnect_websocket && use_data_channel_signaling {
                                 rtc_log_warning!(
-                                    "WebSocket read failed; continuing DataChannel signaling: {}",
-                                    e
-                                );
-                                let error = Error::from(e);
-                                ws.detach(&mut *handler, WebSocketCloseReason::Error(error));
-                                continue;
-                            }
-                            let error = Error::from(e);
-                            return Err(error);
-                        }
-                    };
-                    if n == 0 {
-                        if switched_ignore_disconnect_websocket && use_data_channel_signaling {
-                            rtc_log_info!("WebSocket closed; continuing DataChannel signaling");
-                            ws.detach(
-                                &mut *handler,
-                                WebSocketCloseReason::Error(Error::WebSocketEof),
-                            );
-                            continue;
-                        } else {
-                            rtc_log_info!("Connection closed");
-                            ws.finish(
-                                &mut *handler,
-                                WebSocketCloseReason::Error(Error::WebSocketEof),
-                            );
-                            set_disconnect_reason(
-                                &mut disconnect_reason,
-                                websocket_closed_without_close_frame(),
-                            );
-                            break;
-                        }
-                    } else {
-                        if let Err(e) = ws.feed_recv_buf(&buf[..n], now()?) {
-                            if switched_ignore_disconnect_websocket && use_data_channel_signaling {
-                                rtc_log_warning!(
-                                    "WebSocket frame processing failed; continuing DataChannel signaling: {}",
+                                    "WebSocket I/O failed; continuing DataChannel signaling: {}",
                                     e
                                 );
                                 ws.detach(&mut *handler, WebSocketCloseReason::Error(e));
@@ -3778,6 +3761,33 @@ async fn flush_ws_output<R: RandomSource>(
     Ok(false)
 }
 
+enum WebSocketReadOutcome {
+    Eof,
+    Data,
+}
+
+/// WebSocket から 1 回読み込み、受信データを WebSocket に渡す。
+///
+/// ピアから切断された場合は [WebSocketReadOutcome::Eof] を返す。
+/// 読み込みまたはフレーム処理に失敗した場合は `Err` を返す。
+async fn read_websocket<R: RandomSource>(
+    ws: &mut SignalingWebSocket<R>,
+    stream: &mut ClientStream,
+    buf: &mut [u8],
+) -> Result<WebSocketReadOutcome> {
+    let n = match stream.read(buf).await {
+        Ok(n) => n,
+        // close_notify を受け取らずに TLS が切断されると UnexpectedEof になるため、EOF として扱う。
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => 0,
+        Err(e) => return Err(e.into()),
+    };
+    if n == 0 {
+        return Ok(WebSocketReadOutcome::Eof);
+    }
+    ws.feed_recv_buf(&buf[..n], now()?)?;
+    Ok(WebSocketReadOutcome::Data)
+}
+
 /// close handshake の動作を指定するオプション。
 #[derive(Debug, Clone, Copy)]
 struct CloseWebSocketHandshakeOptions {
@@ -3804,17 +3814,16 @@ async fn wait_websocket_close<R: RandomSource>(
     handler: &mut dyn SoraConnectionEventHandler,
     timeout: Duration,
 ) -> Result<()> {
+    let mut buf = vec![0u8; 8192];
     let close_result = tokio::time::timeout(timeout, async {
         loop {
             if flush_ws_output(ws, stream, timers).await? {
                 return Ok(());
             }
-            let mut buf = vec![0u8; 8192];
-            let n = stream.read(&mut buf).await?;
-            if n == 0 {
-                return Err(Error::WebSocketEof);
+            match read_websocket(ws, stream, &mut buf).await? {
+                WebSocketReadOutcome::Eof => return Err(Error::WebSocketEof),
+                WebSocketReadOutcome::Data => {}
             }
-            ws.feed_recv_buf(&buf[..n], now()?)?;
             while let Some(event) = ws.poll_event() {
                 if let ConnectionEvent::Close { code, reason } = event {
                     ws.handle_close_frame(handler, code.map(|c| c.0), reason);
