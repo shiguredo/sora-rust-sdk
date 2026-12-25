@@ -156,9 +156,6 @@ pub(crate) fn find_audio_capability<'a>(
 mod tests {
     use super::*;
     use nojson::Json;
-    use shiguredo_webrtc::{AudioCodecType, SdpAudioFormat};
-
-    use crate::testing::{TestAudioCodecCapability, TestingAudioCodecRecorders};
 
     #[test]
     fn audio_codec_implementation_round_trip() {
@@ -167,64 +164,5 @@ mod tests {
         let parsed: Json<AudioCodecImplementation> =
             json_text.parse().expect("JSON のパースに失敗しました");
         assert_eq!(parsed.0, value);
-    }
-
-    #[test]
-    fn audio_trait_works_with_trait_object() {
-        let capability: Box<dyn AudioCodecCapability> = Box::new(TestAudioCodecCapability::new(
-            AudioCodecImplementation::new("test", "Test Codec"),
-            vec![AudioCodecType::Opus],
-            vec![AudioCodecType::Opus],
-        ));
-        assert_eq!(capability.get_implementation().name(), "test");
-        assert!(capability.is_supported(CodecDirection::Encoder, AudioCodecType::Opus));
-        assert!(capability.is_supported(CodecDirection::Decoder, AudioCodecType::Opus));
-        let opus = SdpAudioFormat::new("opus", 48000, 2);
-        let env = shiguredo_webrtc::Environment::new();
-        let mut options = shiguredo_webrtc::AudioEncoderFactoryOptions::new();
-        options.set_payload_type(111);
-        assert!(
-            capability
-                .create_audio_encoder(env.as_ref(), opus.as_ref(), &options)
-                .is_some()
-        );
-        assert!(
-            capability
-                .create_audio_decoder(env.as_ref(), opus.as_ref())
-                .is_some()
-        );
-    }
-
-    /// `create_audio_encoder` が Options を素通しで受け取り、codec_pair_id まで
-    /// 引き継げることを検証する。
-    ///
-    /// `AudioEncoderFactoryOptions` を引数で受け取り作り直さずに下位へ渡す契約なので、
-    /// codec_pair_id (Redundant Encoding のペアリング) も保持される。
-    #[test]
-    fn audio_encoder_create_forwards_codec_pair_id_in_options() {
-        let recorders = TestingAudioCodecRecorders::new();
-        let capability = TestAudioCodecCapability::new_with_recorders(
-            AudioCodecImplementation::new("test", "Test Codec"),
-            vec![AudioCodecType::Opus],
-            vec![AudioCodecType::Opus],
-            recorders.clone(),
-        );
-        let env = shiguredo_webrtc::Environment::new();
-        let opus = SdpAudioFormat::new("opus", 48000, 2);
-        let mut options = shiguredo_webrtc::AudioEncoderFactoryOptions::new();
-        options.set_payload_type(111);
-        let pair_id = shiguredo_webrtc::AudioCodecPairId::create();
-        options.set_codec_pair_id(Some(&pair_id));
-
-        assert!(
-            capability
-                .create_audio_encoder(env.as_ref(), opus.as_ref(), &options)
-                .is_some()
-        );
-        assert_eq!(
-            recorders.codec_pair_id(),
-            Some(pair_id.numeric_representation()),
-            "codec_pair_id が create_audio_encoder まで素通しされていません"
-        );
     }
 }

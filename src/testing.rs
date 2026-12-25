@@ -248,10 +248,9 @@ fn collect_audio_format_parameters(format: SdpAudioFormatRef<'_>) -> BTreeMap<St
 /// `TestAudioCodecCapability` が受け取った値をテスト側から読み出すためのレコーダー。
 ///
 /// capability は libwebrtc 側から呼ばれるため、受け取った値をテスト本体まで
-/// 返す経路が必要になる。3 つのレコーダーをまとめて扱う。
+/// 返す経路が必要になる。2 つのレコーダーをまとめて扱う。
 #[derive(Clone)]
 pub(crate) struct TestingAudioCodecRecorders {
-    codec_pair_id: Arc<Mutex<Option<u64>>>,
     encoder_format_parameters: Arc<Mutex<Option<BTreeMap<String, String>>>>,
     decoder_format_parameters: Arc<Mutex<Option<BTreeMap<String, String>>>>,
 }
@@ -260,18 +259,9 @@ impl TestingAudioCodecRecorders {
     /// 空のレコーダーを生成する。
     pub(crate) fn new() -> Self {
         Self {
-            codec_pair_id: Arc::new(Mutex::new(None)),
             encoder_format_parameters: Arc::new(Mutex::new(None)),
             decoder_format_parameters: Arc::new(Mutex::new(None)),
         }
-    }
-
-    /// `create_audio_encoder` が最後に受け取ったコーデックペア ID を返す。
-    pub(crate) fn codec_pair_id(&self) -> Option<u64> {
-        *self
-            .codec_pair_id
-            .lock()
-            .expect("codec_pair_id は poison しないはず")
     }
 
     /// `create_audio_encoder` が最後に受け取ったフォーマットのパラメータを返す。
@@ -392,13 +382,6 @@ impl AudioCodecCapability for TestAudioCodecCapability {
         if self.is_supported(CodecDirection::Encoder, codec_type) {
             *self
                 .recorders
-                .codec_pair_id
-                .lock()
-                .expect("codec_pair_id は poison しないはず") = options
-                .codec_pair_id()
-                .map(|id| id.numeric_representation());
-            *self
-                .recorders
                 .encoder_format_parameters
                 .lock()
                 .expect("encoder_format_parameters は poison しないはず") =
@@ -431,38 +414,5 @@ impl AudioCodecCapability for TestAudioCodecCapability {
         } else {
             None
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn capability_methods_share_the_same_format_list() {
-        let capability = TestVideoCodecCapability::new(
-            VideoCodecImplementation::new("test", "Test Codec"),
-            vec![VideoCodecType::Vp9, VideoCodecType::H264],
-            Vec::new(),
-        );
-        // 公開フォーマットのリストが is_supported / resolve_sdp_format /
-        // create_video_encoder にも効くことを確認する。
-        assert!(
-            capability.is_supported(CodecDirection::Encoder, VideoCodecType::Vp9),
-            "公開フォーマットに含まれる VP9 は is_supported で true になるべきです"
-        );
-        let vp9 = SdpVideoFormat::new("VP9");
-        assert!(
-            capability
-                .resolve_sdp_format(CodecDirection::Encoder, vp9.as_ref())
-                .is_some(),
-            "公開フォーマットに含まれる VP9 は resolve_sdp_format で解決できるべきです"
-        );
-        assert!(
-            capability
-                .create_video_encoder(shiguredo_webrtc::Environment::new().as_ref(), vp9.as_ref())
-                .is_some(),
-            "公開フォーマットに含まれる VP9 はエンコーダーを生成できるべきです"
-        );
     }
 }

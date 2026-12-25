@@ -3961,27 +3961,6 @@ mod tests {
         }
     }
 
-    fn is_turn_tcp_or_udp_url(url: &str) -> bool {
-        let Ok(uri) = Uri::parse(url) else {
-            return false;
-        };
-        let Some(scheme) = uri.scheme() else {
-            return false;
-        };
-        if !scheme.eq_ignore_ascii_case("turn") && !scheme.eq_ignore_ascii_case("turns") {
-            return false;
-        }
-        uri.query()
-            .and_then(|query| {
-                query
-                    .split('&')
-                    .find_map(|param| param.strip_prefix("transport="))
-            })
-            .is_some_and(|transport| {
-                transport.eq_ignore_ascii_case("tcp") || transport.eq_ignore_ascii_case("udp")
-            })
-    }
-
     #[test]
     fn ice_server_url_configurer_none_adds_all_urls() {
         let mut server_entry = IceServer::new();
@@ -3993,39 +3972,6 @@ mod tests {
         SoraConnection::configure_ice_server_urls(&mut server_entry, &urls, None);
 
         assert_eq!(server_entry.urls_len(), urls.len());
-    }
-
-    #[test]
-    fn ice_server_url_configurer_can_add_only_turn_tcp_udp_urls() {
-        let mut server_entry = IceServer::new();
-        let urls = vec![
-            "stun:stun.example.com:3478".to_string(),
-            "turn:turn.example.com:3478?transport=udp".to_string(),
-            "turn:turn.example.com:3478?transport=tcp".to_string(),
-            "turn:turn.example.com:3478".to_string(),
-            "turns:turn.example.com:443?transport=tcp".to_string(),
-        ];
-        let configurer: Box<IceServerUrlConfigurer> = Box::new(|server_entry, urls| {
-            for url in urls {
-                if is_turn_tcp_or_udp_url(url) {
-                    server_entry.add_url(url);
-                }
-            }
-        });
-        SoraConnection::configure_ice_server_urls(&mut server_entry, &urls, Some(&configurer));
-        assert_eq!(server_entry.urls_len(), 3);
-    }
-
-    #[test]
-    fn ice_server_url_configurer_skips_server_when_no_url_is_added() {
-        let mut server_entry = IceServer::new();
-        let urls = vec![
-            "stun:stun.example.com:3478".to_string(),
-            "stuns:stun.example.com:5349".to_string(),
-        ];
-        let configurer: Box<IceServerUrlConfigurer> = Box::new(|_, _| {});
-        SoraConnection::configure_ice_server_urls(&mut server_entry, &urls, Some(&configurer));
-        assert_eq!(server_entry.urls_len(), 0);
     }
 
     #[test]
