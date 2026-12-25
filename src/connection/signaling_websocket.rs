@@ -203,27 +203,11 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingHandler {
-        websocket_close_events: Vec<RecordedWebSocketClose>,
-    }
-
-    /// `on_websocket_close` の通知内容をテスト用に所有権付きで記録する。
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    enum RecordedWebSocketClose {
-        CloseFrame { code: Option<u16>, reason: String },
-        SelfClosed,
-        Eof,
+        websocket_close_events: Vec<WebSocketCloseReason>,
     }
 
     impl SoraConnectionEventHandler for RecordingHandler {
         fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
-            let reason = match reason {
-                WebSocketCloseReason::CloseFrame { code, reason } => {
-                    RecordedWebSocketClose::CloseFrame { code, reason }
-                }
-                WebSocketCloseReason::SelfClosed => RecordedWebSocketClose::SelfClosed,
-                WebSocketCloseReason::Error(Error::WebSocketEof) => RecordedWebSocketClose::Eof,
-                other => panic!("テストでは想定しない通知です: {other:?}"),
-            };
             self.websocket_close_events.push(reason);
         }
     }
@@ -256,12 +240,17 @@ mod tests {
         );
         ws.handle_close_frame(&mut handler, Some(1000), "TYPE-DISCONNECT".to_string());
         assert_eq!(
-            handler.websocket_close_events,
-            vec![RecordedWebSocketClose::CloseFrame {
-                code: Some(1000),
-                reason: "SELF-CLOSED".to_string(),
-            }],
+            handler.websocket_close_events.len(),
+            1,
             "通知済みの WebSocket では on_websocket_close を再度呼ばない"
+        );
+        assert!(
+            matches!(
+                &handler.websocket_close_events[0],
+                WebSocketCloseReason::CloseFrame { code: Some(1000), reason }
+                    if reason == "SELF-CLOSED"
+            ),
+            "最初の通知はサーバーから受信した CloseFrame である必要があります"
         );
         assert_eq!(
             ws.take_close_frame(),
@@ -284,15 +273,16 @@ mod tests {
             "detach 後は WebSocket が切り離されている必要があります"
         );
         assert_eq!(
-            handler.websocket_close_events,
-            vec![
-                RecordedWebSocketClose::CloseFrame {
-                    code: Some(1000),
-                    reason: "SELF-CLOSED".to_string(),
-                },
-                RecordedWebSocketClose::Eof,
-            ],
+            handler.websocket_close_events.len(),
+            2,
             "新しい WebSocket では通知状態を引き継がず、on_websocket_close を通知する"
+        );
+        assert!(
+            matches!(
+                &handler.websocket_close_events[1],
+                WebSocketCloseReason::Error(Error::WebSocketEof)
+            ),
+            "新しい WebSocket の通知は Eof である必要があります"
         );
     }
 
@@ -309,9 +299,16 @@ mod tests {
         ws.lifecycle = WebSocketLifecycle::LocalClosing;
         ws.handle_close_frame(&mut handler, Some(1000), String::new());
         assert_eq!(
-            handler.websocket_close_events,
-            vec![RecordedWebSocketClose::SelfClosed],
+            handler.websocket_close_events.len(),
+            1,
             "close handshake の完了時は SelfClosed を通知する"
+        );
+        assert!(
+            matches!(
+                &handler.websocket_close_events[0],
+                WebSocketCloseReason::SelfClosed
+            ),
+            "close handshake の完了通知は SelfClosed である必要があります"
         );
         assert_eq!(
             ws.take_close_frame(),

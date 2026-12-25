@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use e2e_tests::{
-    SoraTestConnection, SoraTestEvent, SoraTestWebsocketClose, build_metadata_with_access_token,
-    generate_access_token, generate_channel_id, load_env, secret_key, signaling_urls,
+    SoraTestConnection, SoraTestEvent, build_metadata_with_access_token, generate_access_token,
+    generate_channel_id, load_env, secret_key, signaling_urls,
 };
-use sora_sdk::{Role, SignalingDirection, SignalingType, SoraConnectionContext};
+use sora_sdk::{
+    Role, SignalingDirection, SignalingType, SoraConnectionContext, WebSocketCloseReason,
+};
 
 /// redirect メッセージを受信して再接続できることを確認する。
 ///
@@ -103,7 +105,7 @@ async fn test_redirect() {
             |event| {
                 matches!(
                     event,
-                    SoraTestEvent::WebsocketClose(SoraTestWebsocketClose::SelfClosed)
+                    SoraTestEvent::WebsocketClose(WebSocketCloseReason::SelfClosed)
                 )
             },
             Duration::from_secs(10),

@@ -8,7 +8,7 @@ use shiguredo_webrtc::{
     IceGatheringState, IceServer, PeerConnectionState, SignalingState, VideoTrack,
 };
 use sora_sdk::{
-    Audio, ConnectDataChannel, DisconnectReason, Error, ForwardingFilter, JsonString, ProxyInfo,
+    Audio, ConnectDataChannel, DisconnectReason, ForwardingFilter, JsonString, ProxyInfo,
     ReceiverTransformFactory, Result, Role, RpcRequestOptions, RpcResponse, SignalingDirection,
     SignalingType, SoraConnection, SoraConnectionBuilder, SoraConnectionContext,
     SoraConnectionEventHandler, SoraConnectionHandle, Video, WebSocketCloseReason,
@@ -24,9 +24,8 @@ const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// `SoraTestConnection` が保持するイベントログの要素。
 ///
-/// callback から受け取った引数はこの enum に正規化して保存し、
-/// 後段の predicate 判定で再利用する。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `SoraTestConnection` が保持するテスト用のイベント。
+#[derive(Debug)]
 pub enum SoraTestEvent {
     SignalingMessage {
         signaling_type: SignalingType,
@@ -48,7 +47,7 @@ pub enum SoraTestEvent {
     Switched {
         message: String,
     },
-    WebsocketClose(SoraTestWebsocketClose),
+    WebsocketClose(WebSocketCloseReason),
     Message {
         label: String,
         data: Vec<u8>,
@@ -78,17 +77,6 @@ pub enum SoraTestEvent {
     IceGatheringStateChange {
         state: IceGatheringState,
     },
-}
-
-/// `on_websocket_close` の通知内容をテスト用に所有権付きで保持する。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SoraTestWebsocketClose {
-    CloseFrame { code: Option<u16>, reason: String },
-    SelfClosed,
-    Eof,
-    ConnectionLost { error: String },
-    Timeout,
-    Aborted,
 }
 
 /// `SoraConnection` のイベントを `SoraTestEvent` に変換する内部ハンドラ。
@@ -133,20 +121,6 @@ impl SoraConnectionEventHandler for SoraTestEventHandler {
         });
     }
     fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
-        let reason = match reason {
-            WebSocketCloseReason::CloseFrame { code, reason } => {
-                SoraTestWebsocketClose::CloseFrame { code, reason }
-            }
-            WebSocketCloseReason::SelfClosed => SoraTestWebsocketClose::SelfClosed,
-            WebSocketCloseReason::Error(error) => match error {
-                Error::WebSocketEof => SoraTestWebsocketClose::Eof,
-                Error::WebSocketCloseTimeout => SoraTestWebsocketClose::Timeout,
-                error => SoraTestWebsocketClose::ConnectionLost {
-                    error: error.to_string(),
-                },
-            },
-            WebSocketCloseReason::Aborted => SoraTestWebsocketClose::Aborted,
-        };
         let _ = self.event_tx.send(SoraTestEvent::WebsocketClose(reason));
     }
     fn on_message(&mut self, label: &str, data: &[u8]) {
@@ -517,9 +491,9 @@ impl SoraTestConnection {
         }
     }
 
-    pub async fn events(&mut self) -> Vec<SoraTestEvent> {
+    pub fn events(&mut self) -> &[SoraTestEvent] {
         self.collect_pending_events();
-        self.event_log.clone()
+        &self.event_log
     }
 
     pub async fn has_event<P>(&mut self, predicate: P) -> bool

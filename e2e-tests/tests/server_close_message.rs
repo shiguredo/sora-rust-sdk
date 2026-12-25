@@ -115,14 +115,16 @@ async fn assert_websocket_close_not_duplicated(connection: &mut SoraTestConnecti
 /// Close 受信前に open を観測した各 DataChannel label について、
 /// on_data_channel_close が重複・欠落なく 1 回だけ呼ばれることを確認する。
 async fn assert_data_channel_close_notified_exactly_once(connection: &mut SoraTestConnection) {
-    let events = connection.events().await;
-    let opened_labels: HashSet<String> = events
-        .into_iter()
-        .filter_map(|event| match event {
-            SoraTestEvent::DataChannelOpen { label } => Some(label),
-            _ => None,
-        })
-        .collect();
+    let opened_labels: HashSet<String> = {
+        let events = connection.events();
+        events
+            .iter()
+            .filter_map(|event| match event {
+                SoraTestEvent::DataChannelOpen { label } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    };
     assert!(
         !opened_labels.is_empty(),
         "Close 受信前に DataChannel の open が観測されている必要があります"

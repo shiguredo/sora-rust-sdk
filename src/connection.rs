@@ -4511,7 +4511,11 @@ mod tests {
         assert!(
             matches!(
                 handler.websocket_close_events.as_slice(),
-                [RecordedWebSocketClose::ConnectionLost { .. }]
+                [WebSocketCloseReason::Error(error)]
+                    if !matches!(
+                        error,
+                        Error::WebSocketEof | Error::WebSocketCloseTimeout
+                    )
             ),
             "I/O エラーで切断された場合は Error で 1 回通知する"
         );
@@ -6066,18 +6070,7 @@ mod tests {
         push_count: usize,
         message_count: usize,
         message_data: Vec<Vec<u8>>,
-        websocket_close_events: Vec<RecordedWebSocketClose>,
-    }
-
-    /// `on_websocket_close` の通知内容をテスト用に所有権付きで記録する。
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    enum RecordedWebSocketClose {
-        CloseFrame { code: Option<u16>, reason: String },
-        SelfClosed,
-        Eof,
-        ConnectionLost { error: String },
-        Timeout,
-        Aborted,
+        websocket_close_events: Vec<WebSocketCloseReason>,
     }
 
     impl SoraConnectionEventHandler for RecordingHandler {
@@ -6117,20 +6110,6 @@ mod tests {
         }
 
         fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
-            let reason = match reason {
-                WebSocketCloseReason::CloseFrame { code, reason } => {
-                    RecordedWebSocketClose::CloseFrame { code, reason }
-                }
-                WebSocketCloseReason::SelfClosed => RecordedWebSocketClose::SelfClosed,
-                WebSocketCloseReason::Error(error) => match error {
-                    Error::WebSocketEof => RecordedWebSocketClose::Eof,
-                    Error::WebSocketCloseTimeout => RecordedWebSocketClose::Timeout,
-                    error => RecordedWebSocketClose::ConnectionLost {
-                        error: error.to_string(),
-                    },
-                },
-                WebSocketCloseReason::Aborted => RecordedWebSocketClose::Aborted,
-            };
             self.websocket_close_events.push(reason);
         }
     }

@@ -9,27 +9,35 @@ use std::time::Duration;
 
 use e2e_tests::proxy::ProxyHarness;
 use e2e_tests::{
-    SoraTestConnection, SoraTestEvent, SoraTestWebsocketClose, api_url,
-    build_metadata_with_access_token, build_recvonly_data_channel_signaling_connection,
-    disconnect_channel, generate_channel_id, load_env, secret_key, signaling_urls,
+    SoraTestConnection, SoraTestEvent, api_url, build_metadata_with_access_token,
+    build_recvonly_data_channel_signaling_connection, disconnect_channel, generate_channel_id,
+    load_env, secret_key, signaling_urls,
 };
-use sora_sdk::{DisconnectReason, Role, SoraConnectionContext};
+use sora_sdk::{DisconnectReason, Error, Role, SoraConnectionContext, WebSocketCloseReason};
 
-/// on_websocket_close が指定した内容で通知されるまで待つ。
+/// `on_websocket_close` が指定した条件を満たすまで待つ。
 ///
 /// 通知回数は呼び出し側で確認する。
-async fn wait_for_websocket_close(
+async fn wait_for_websocket_close<P>(
     connection: &mut SoraTestConnection,
-    expected: SoraTestWebsocketClose,
+    description: &str,
+    predicate: P,
     timeout: Duration,
-) {
+) where
+    P: Fn(&WebSocketCloseReason) -> bool,
+{
     connection
         .wait_for_event(
-            |event| matches!(event, SoraTestEvent::WebsocketClose(actual) if *actual == expected),
+            |event| match event {
+                SoraTestEvent::WebsocketClose(reason) => predicate(reason),
+                _ => false,
+            },
             timeout,
         )
         .await
-        .unwrap_or_else(|_| panic!("on_websocket_close が {expected:?} で通知されませんでした"));
+        .unwrap_or_else(|error| {
+            panic!("on_websocket_close が {description} で通知されませんでした: {error}")
+        });
 }
 
 /// WebSocket シグナリングで接続し、クライアントからの切断で終了したときの理由を確認する。
@@ -72,9 +80,15 @@ async fn disconnect_reason_is_client_disconnect() {
     // code と reason が on_websocket_close に 1 回通知される。
     wait_for_websocket_close(
         &mut connection,
-        SoraTestWebsocketClose::CloseFrame {
-            code: Some(1000),
-            reason: "TYPE-DISCONNECT".to_string(),
+        "CloseFrame { code: Some(1000), reason: \"TYPE-DISCONNECT\" }",
+        |reason| {
+            matches!(
+                reason,
+                WebSocketCloseReason::CloseFrame {
+                    code: Some(1000),
+                    reason: actual,
+                } if actual == "TYPE-DISCONNECT"
+            )
         },
         Duration::from_secs(10),
     )
@@ -109,7 +123,8 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling() {
     // SelfClosed が通知される。
     wait_for_websocket_close(
         &mut connection,
-        SoraTestWebsocketClose::SelfClosed,
+        "SelfClosed",
+        |reason| matches!(reason, WebSocketCloseReason::SelfClosed),
         Duration::from_secs(60),
     )
     .await;
@@ -196,9 +211,15 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling_with_w
     // code と reason が on_websocket_close に 1 回通知される。
     wait_for_websocket_close(
         &mut connection,
-        SoraTestWebsocketClose::CloseFrame {
-            code: Some(1000),
-            reason: "TYPE-DISCONNECT".to_string(),
+        "CloseFrame { code: Some(1000), reason: \"TYPE-DISCONNECT\" }",
+        |reason| {
+            matches!(
+                reason,
+                WebSocketCloseReason::CloseFrame {
+                    code: Some(1000),
+                    reason: actual,
+                } if actual == "TYPE-DISCONNECT"
+            )
         },
         Duration::from_secs(10),
     )
@@ -274,7 +295,7 @@ async fn disconnect_reason_is_signaling_error() {
             |event| {
                 matches!(
                     event,
-                    SoraTestEvent::WebsocketClose(SoraTestWebsocketClose::CloseFrame {
+                    SoraTestEvent::WebsocketClose(WebSocketCloseReason::CloseFrame {
                         code: Some(4490),
                         ..
                     })
@@ -344,7 +365,8 @@ async fn disconnect_reason_is_websocket_closed_on_closed_without_close_frame() {
     // Close フレームを受信せずに切断された場合も、on_websocket_close は 1 回通知される。
     wait_for_websocket_close(
         &mut connection,
-        SoraTestWebsocketClose::Eof,
+        "Error(WebSocketEof)",
+        |reason| matches!(reason, WebSocketCloseReason::Error(Error::WebSocketEof)),
         Duration::from_secs(10),
     )
     .await;
