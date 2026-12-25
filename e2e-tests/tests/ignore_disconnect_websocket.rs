@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use e2e_tests::{
-    SoraTestEvent, build_recvonly_data_channel_signaling_connection, generate_channel_id, load_env,
-    signaling_urls, verify_data_channel_label,
+    SoraTestEvent, SoraTestWebsocketClose, build_recvonly_data_channel_signaling_connection,
+    generate_channel_id, load_env, signaling_urls, verify_data_channel_label,
 };
 
 /// `ignore_disconnect_websocket=true` で接続したとき、
@@ -32,11 +32,16 @@ async fn test_recvonly_ignore_disconnect_websocket_keeps_signaling() {
     // 全 DataChannel オープン + 10 秒 + 余裕を見て 60 秒。
     connection
         .wait_for_event(
-            |event| matches!(event, SoraTestEvent::WebsocketClose { .. }),
+            |event| {
+                matches!(
+                    event,
+                    SoraTestEvent::WebsocketClose(SoraTestWebsocketClose::SelfClosed)
+                )
+            },
             Duration::from_secs(60),
         )
         .await
-        .expect("WebSocket Close コールバックが届きませんでした");
+        .expect("switched 後の自己クローズが SelfClosed で通知されませんでした");
 
     // WebSocket クローズ後も DataChannel 経由で stats が取得できることを確認する。
     // バグがある場合は run task が早期終了し、command channel が切れて
@@ -55,4 +60,13 @@ async fn test_recvonly_ignore_disconnect_websocket_keeps_signaling() {
         .disconnect_and_wait(Duration::from_secs(10))
         .await
         .expect("disconnect に失敗しました");
+
+    // switched 後の自己クローズについて、on_websocket_close は 1 回だけ通知される。
+    let websocket_close_count = connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "switched 後の自己クローズで on_websocket_close は 1 回だけ通知される必要があります"
+    );
 }

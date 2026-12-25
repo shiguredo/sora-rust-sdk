@@ -1,4 +1,7 @@
 //! SoraConnection 本体と接続制御の実装。
+
+mod signaling_websocket;
+
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
@@ -35,8 +38,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
+use crate::connection::signaling_websocket::SignalingWebSocket;
 use crate::connection_context::SoraConnectionContext;
-use crate::connection_event_handler::SoraConnectionEventHandler;
+use crate::connection_event_handler::{SoraConnectionEventHandler, WebSocketCloseReason};
 use crate::error::{Error, Result};
 use crate::rpc::{self, RpcRequestOptions, RpcResponse};
 use crate::signaling_types::{
@@ -1049,28 +1053,7 @@ impl SoraConnection {
     /// 超えた場合も終了する。
     pub async fn run(mut self) -> Result<DisconnectReason> {
         let signaling_urls = self.config.signaling_urls.clone();
-        let channel_id = self.config.channel_id.clone();
-        let role = self.config.role;
-        let client_id = self.config.client_id.clone();
-        let bundle_id = self.config.bundle_id.clone();
-        let sora_client = crate::version::get_sora_client_name();
-        let libwebrtc = crate::version::get_libwebrtc_name();
-        let environment = crate::version::get_environment_name();
-        let metadata = self.config.metadata.clone();
-        let data_channel_signaling = self.config.data_channel_signaling;
-        let ignore_disconnect_websocket = self.config.ignore_disconnect_websocket;
-        let simulcast = self.config.simulcast;
-        let simulcast_request_rid = self.config.simulcast_request_rid.clone();
-        let spotlight = self.config.spotlight;
-        let spotlight_focus_rid = self.config.spotlight_focus_rid.clone();
-        let spotlight_unfocus_rid = self.config.spotlight_unfocus_rid.clone();
-        let signaling_notify_metadata = self.config.signaling_notify_metadata.clone();
-        let audio_streaming_language_code = self.config.audio_streaming_language_code.clone();
-        let data_channels = self.config.data_channels.clone();
-        let forwarding_filters = self.config.forwarding_filters.clone();
         let tls_config = Arc::new(self.config.tls_config.clone());
-        let audio = self.config.audio.clone();
-        let video = self.config.video.clone();
         let mut handler = self
             .config
             .event_handler
@@ -1096,9 +1079,6 @@ impl SoraConnection {
         }
 
         let websocket_connection_timeout = self.config.websocket_connection_timeout;
-        let websocket_close_timeout = self.config.websocket_close_timeout;
-        let disconnect_wait_timeout = self.config.disconnect_wait_timeout;
-        let disconnected_grace_period = self.config.disconnected_grace_period;
         let user_agent = self
             .config
             .user_agent
@@ -1117,8 +1097,6 @@ impl SoraConnection {
         self.selected_signaling_url = Some(selected_url.clone());
         self.connected_signaling_url = Some(selected_url);
 
-        let event_tx = self.event_tx.clone();
-
         let display_host = format_bracketed_host(&target.host);
         let scheme = if target.tls { "wss" } else { "ws" };
         rtc_log_info!(
@@ -1133,19 +1111,49 @@ impl SoraConnection {
         let options = ClientConnectionOptions::new(&host_header, &target.path)
             .ping_interval(10_000)
             .header("User-Agent", &user_agent);
-        let (timer_tx, mut timer_rx) = mpsc::channel::<TimerId>(16);
+        let (timer_tx, timer_rx) = mpsc::channel::<TimerId>(16);
         let mut timers = TimerManager::new(timer_tx);
         let secure_random = SecureRandom::new();
-        let mut ws = WebSocketClientConnection::new(options, secure_random.clone());
+        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
+            options,
+            secure_random.clone(),
+        ));
         ws.connect()?;
         if flush_ws_output(&mut ws, &mut stream, &mut timers).await? {
             return Ok(websocket_closed_without_close_frame());
         }
 
+        // run_loop を抜けるすべての経路で WebSocket のクローズを通知するため、
+        // run_loop が返った後に必ず通知する。
+        let result = self
+            .run_loop(&mut *handler, &mut ws, stream, timers, timer_rx)
+            .await;
+
+        // WebSocket の確立後に内部エラーなどで close handshake を通らずに run を抜けた場合も、
+        // 切断通知を 1 回だけ行う。
+        // run のエラーは呼び出し元へ返すため、ここではエラーを移さず Aborted を通知する。
+        ws.finish(&mut *handler, WebSocketCloseReason::Aborted);
+        result
+    }
+
+    /// WebSocket の接続処理を開始した状態から、接続が終了するまでの
+    /// イベント処理ループを実行する。
+    ///
+    /// 接続が終了すると、その理由を [DisconnectReason] として返す。
+    /// エラーで終了した場合は `Err` を返す。
+    async fn run_loop(
+        mut self,
+        handler: &mut dyn SoraConnectionEventHandler,
+        ws: &mut SignalingWebSocket<SecureRandom>,
+        mut stream: ClientStream,
+        mut timers: TimerManager,
+        mut timer_rx: mpsc::Receiver<TimerId>,
+    ) -> Result<DisconnectReason> {
+        // ループ中に参照するイベント送信チャネル。
+        let event_tx = self.event_tx.clone();
         let mut redirect_location: Option<String> = None;
         let mut redirect = false;
         let mut use_data_channel_signaling = false;
-        let mut websocket_closed = false;
         let mut switched_received = false;
         let mut switched_ignore_disconnect_websocket = false;
         let mut opened_data_channels = HashSet::<String>::new();
@@ -1158,8 +1166,6 @@ impl SoraConnection {
         // DataChannel の signaling label で受信した server Close による終了かどうか。
         // server Close はすでに terminal event として確定しているため、
         // 終了処理の WebSocket close handshake で発生するエラーを warning に落とすために使う。
-        // また、終了処理の close handshake で Sora の WebSocket Close フレームを受信した
-        // 場合に on_websocket_close を通知するかどうかの判定にも使う。
         let mut server_close_received = false;
         // ユーザー主導の切断 (SoraConnectionCommand::Disconnect) による終了かどうか。
         // ユーザーが切断を要求している以上、終了処理の WebSocket close handshake で
@@ -1171,13 +1177,8 @@ impl SoraConnection {
         let mut terminated_without_disconnect = false;
         // 接続確立後のメディア経路 (ICE / DTLS) の死活を監視する状態。
         let mut media_path = MediaPathMonitor::new();
-        // WebSocket の Close フレームで受信した code と reason。
-        // run ループは Close フレームの受信時ではなく、ソケットが閉じたことを検知した時に
-        // 抜けるため、その時に切断理由として使えるよう閉じるまで保持する。
-        let mut websocket_close_frame: Option<(Option<u16>, String)> = None;
         // 接続終了の理由。run の終了時に 1 回だけ返す。
         let mut disconnect_reason: Option<DisconnectReason> = None;
-
         'run_loop: loop {
             // 期限切れの値を sleep_until で持つと即 Ready になりビジーループしてしまうため、
             // 切断待機の開始時刻を毎イテレーション再計算する。
@@ -1187,10 +1188,10 @@ impl SoraConnection {
             // ビジーループが回避できる。
             ws_disconnect_delay_start = resolve_ws_disconnect_delay_start(
                 ws_disconnect_delay_start,
-                ws.state() == ConnectionState::Connected,
+                ws.is_connected(),
                 is_switching_ready(
                     switched_ignore_disconnect_websocket,
-                    websocket_closed,
+                    ws.is_detached(),
                     switched_received,
                     &self.data_channel_configs,
                     &opened_data_channels,
@@ -1199,7 +1200,7 @@ impl SoraConnection {
             );
 
             tokio::select! {
-                read = stream.read(&mut buf), if !websocket_closed => {
+                read = stream.read(&mut buf), if !ws.is_detached() => {
                     // ピアが close_notify を送らずに TCP を閉じた場合 UnexpectedEof になるため、
                     // n == 0 と同じ「相手から切られた」扱いに合流させる。
                     let n = match read {
@@ -1211,19 +1212,28 @@ impl SoraConnection {
                                     "WebSocket read failed; continuing DataChannel signaling: {}",
                                     e
                                 );
-                                websocket_closed = true;
+                                let error = Error::from(e);
+                                ws.detach(&mut *handler, WebSocketCloseReason::Error(error));
                                 continue;
                             }
-                            return Err(e.into());
+                            let error = Error::from(e);
+                            return Err(error);
                         }
                     };
                     if n == 0 {
                         if switched_ignore_disconnect_websocket && use_data_channel_signaling {
                             rtc_log_info!("WebSocket closed; continuing DataChannel signaling");
-                            websocket_closed = true;
+                            ws.detach(
+                                &mut *handler,
+                                WebSocketCloseReason::Error(Error::WebSocketEof),
+                            );
                             continue;
                         } else {
                             rtc_log_info!("Connection closed");
+                            ws.finish(
+                                &mut *handler,
+                                WebSocketCloseReason::Error(Error::WebSocketEof),
+                            );
                             set_disconnect_reason(
                                 &mut disconnect_reason,
                                 websocket_closed_without_close_frame(),
@@ -1237,10 +1247,10 @@ impl SoraConnection {
                                     "WebSocket frame processing failed; continuing DataChannel signaling: {}",
                                     e
                                 );
-                                websocket_closed = true;
+                                ws.detach(&mut *handler, WebSocketCloseReason::Error(e));
                                 continue;
                             }
-                            return Err(e.into());
+                            return Err(e);
                         }
                     }
                 }
@@ -1252,7 +1262,7 @@ impl SoraConnection {
                         SoraEvent::SignalingMessage(message) => {
                             self.send_message_for_signaling(
                                 &mut *handler,
-                                &mut ws,
+                                ws,
                                 use_data_channel_signaling,
                                 &message,
                             )?;
@@ -1301,7 +1311,7 @@ impl SoraConnection {
                                 &mut media_path,
                                 state,
                                 &event_tx,
-                                disconnected_grace_period,
+                                self.config.disconnected_grace_period,
                             ) {
                                 set_disconnect_reason(
                                     &mut disconnect_reason,
@@ -1384,7 +1394,7 @@ impl SoraConnection {
                         // このイベントを受信したら WebSocket メッセージを送信する
                         // 送信時のエラーはログだけ出して無視する
                         SoraEvent::SendWebSocketMessage(message) => {
-                            if let Err(e) = self.send_websocket_message(&mut ws, &message) {
+                            if let Err(e) = self.send_websocket_message(ws, &message) {
                                 rtc_log_warning!("Failed to send WebSocket message: error={}", e);
                             }
                         }
@@ -1412,7 +1422,7 @@ impl SoraConnection {
                             // DataChannel または WebSocket 経由で disconnect メッセージを送信する。
                             if let Err(e) = self.send_message_for_signaling(
                                 &mut *handler,
-                                &mut ws,
+                                ws,
                                 use_data_channel_signaling,
                                 &disconnect_message,
                             ) {
@@ -1496,40 +1506,41 @@ impl SoraConnection {
                 }
             }
 
-            // websocket_closed=true は WebSocket のソケットが死んでいるか ws 層が
-            // failed 状態で、残留イベントの処理は無意味である。
+            // WebSocket を切り離している間は、WebSocket のソケットが死んでいるか
+            // ws 層が failed 状態で、残留イベントの処理は無意味である。
             // 特にプロトコルエラー吸収時は close_internal で state が Closing に
             // 遷移済みのため、残留 Offer/ReOffer イベントを処理すると send_text の
             // check_connected() が失敗して run() が Err を返してしまう。
-            // そのため websocket_closed=true の間は ws のイベント処理を丸ごとスキップする。
-            if !websocket_closed {
+            // そのため切り離し中は ws のイベント処理を丸ごとスキップする。
+            if !ws.is_detached() {
                 while let Some(event) = ws.poll_event() {
                     match event {
                         ConnectionEvent::Connected { .. } => {
                             rtc_log_info!("WebSocket connection established");
+                            ws.mark_connected();
                             let connect_message = OutgoingMessage::new_connect(
-                                &channel_id,
-                                role,
-                                client_id.clone(),
-                                bundle_id.clone(),
+                                &self.config.channel_id,
+                                self.config.role,
+                                self.config.client_id.clone(),
+                                self.config.bundle_id.clone(),
                                 redirect,
-                                sora_client.clone(),
-                                libwebrtc.clone(),
-                                environment.clone(),
-                                metadata.clone(),
-                                data_channel_signaling,
-                                ignore_disconnect_websocket,
-                                simulcast,
-                                simulcast_request_rid.clone(),
-                                spotlight,
-                                spotlight_focus_rid.clone(),
-                                spotlight_unfocus_rid.clone(),
-                                signaling_notify_metadata.clone(),
-                                audio_streaming_language_code.clone(),
-                                data_channels.clone(),
-                                forwarding_filters.clone(),
-                                audio.clone(),
-                                video.clone(),
+                                crate::version::get_sora_client_name(),
+                                crate::version::get_libwebrtc_name(),
+                                crate::version::get_environment_name(),
+                                self.config.metadata.clone(),
+                                self.config.data_channel_signaling,
+                                self.config.ignore_disconnect_websocket,
+                                self.config.simulcast,
+                                self.config.simulcast_request_rid.clone(),
+                                self.config.spotlight,
+                                self.config.spotlight_focus_rid.clone(),
+                                self.config.spotlight_unfocus_rid.clone(),
+                                self.config.signaling_notify_metadata.clone(),
+                                self.config.audio_streaming_language_code.clone(),
+                                self.config.data_channels.clone(),
+                                self.config.forwarding_filters.clone(),
+                                self.config.audio.clone(),
+                                self.config.video.clone(),
                             );
                             let connect_text = Json(connect_message).to_string();
                             handler.on_signaling_message(
@@ -1537,7 +1548,7 @@ impl SoraConnection {
                                 SignalingDirection::Sent,
                                 &connect_text,
                             );
-                            self.send_websocket_message(&mut ws, &connect_text)?;
+                            self.send_websocket_message(ws, &connect_text)?;
                         }
                         ConnectionEvent::TextMessage(text) => {
                             rtc_log_info!(
@@ -1575,7 +1586,7 @@ impl SoraConnection {
                                         SignalingDirection::Sent,
                                         &answer_text,
                                     );
-                                    self.send_websocket_message(&mut ws, &answer_text)?;
+                                    self.send_websocket_message(ws, &answer_text)?;
                                 }
                                 IncomingMessageData::ReOffer { sdp } => {
                                     handler.on_signaling_message(
@@ -1592,7 +1603,7 @@ impl SoraConnection {
                                         SignalingDirection::Sent,
                                         &reanswer_text,
                                     );
-                                    self.send_websocket_message(&mut ws, &reanswer_text)?;
+                                    self.send_websocket_message(ws, &reanswer_text)?;
                                 }
                                 IncomingMessageData::Ping { stats } => {
                                     if stats.unwrap_or(false) {
@@ -1665,8 +1676,7 @@ impl SoraConnection {
                         ConnectionEvent::Close { code, reason } => {
                             rtc_log_info!("[WebSocket] Received Close: {:?} {}", code, reason);
                             let code = code.map(|c| c.0);
-                            handler.on_websocket_close(code, &reason);
-                            websocket_close_frame = Some((code, reason));
+                            ws.handle_close_frame(&mut *handler, code, reason);
                             break;
                         }
                         ConnectionEvent::StateChanged(state) => {
@@ -1681,14 +1691,11 @@ impl SoraConnection {
 
             // redirect メッセージを受信した場合、新しい WebSocket に再接続する
             if let Some(location) = redirect_location.take() {
-                // セッション状態をリセットする。旧接続の状態が redirect 先に持ち越されると、
-                // switched フラグや DataChannel 状態が不整合を起こす。また、旧接続で受信した
-                // Close フレームが残っていると、redirect 先の接続が終了したときの理由に
-                // 使われてしまう。
+                // redirect 先に持ち越すと不整合を起こすセッション状態をリセットする。
+                // WebSocket に紐づく状態は新しい WebSocket のインスタンスに置き換わる。
                 switched_received = false;
                 switched_ignore_disconnect_websocket = false;
                 use_data_channel_signaling = false;
-                websocket_close_frame = None;
 
                 // 古い DataChannel の close 通知をユーザーに送る。
                 // クリア前に通知することでハンドラが確実に呼ばれる。
@@ -1720,7 +1727,7 @@ impl SoraConnection {
                         &mut media_path,
                         state,
                         &event_tx,
-                        disconnected_grace_period,
+                        self.config.disconnected_grace_period,
                     ) {
                         set_disconnect_reason(
                             &mut disconnect_reason,
@@ -1731,11 +1738,19 @@ impl SoraConnection {
                     }
                 }
 
-                // 古い WebSocket をクローズする
-                if ws.state() == ConnectionState::Connected {
-                    ws.close(CloseCode::NORMAL, "redirect")?;
-                    let _ = flush_ws_output(&mut ws, &mut stream, &mut timers).await;
-                }
+                // 古い WebSocket を閉じて close handshake の完了を待ってから、
+                // 新しい WebSocket に接続する。
+                close_websocket_locally(
+                    ws,
+                    &mut stream,
+                    &mut timers,
+                    &mut *handler,
+                    "redirect",
+                    self.config.websocket_close_timeout,
+                )
+                .await;
+                // 旧 WebSocket のソケットを閉じてから新しい接続を作る。
+                drop(stream);
 
                 // 新しい接続先にリダイレクトする
                 let new_target = parse_signaling_url(&location)?;
@@ -1751,26 +1766,33 @@ impl SoraConnection {
 
                 stream = connect_websocket(
                     &new_target,
-                    proxy.as_ref(),
-                    &tls_config,
-                    websocket_connection_timeout,
+                    self.proxy.as_ref(),
+                    &self.config.tls_config,
+                    self.config.websocket_connection_timeout,
                 )
                 .await?;
                 // リダイレクト先の URL を記録する
                 self.connected_signaling_url = Some(location);
                 let host_header =
                     format_host_header(&new_target.host, new_target.port, new_target.tls);
+                let user_agent = self
+                    .config
+                    .user_agent
+                    .clone()
+                    .unwrap_or_else(crate::version::get_sora_client_name);
                 let options = ClientConnectionOptions::new(&host_header, &new_target.path)
                     .ping_interval(10_000)
                     .header("User-Agent", &user_agent);
                 let (new_timer_tx, new_timer_rx) = mpsc::channel::<TimerId>(16);
                 timers = TimerManager::new(new_timer_tx);
                 timer_rx = new_timer_rx;
-                ws = WebSocketClientConnection::new(options, secure_random.clone());
+                *ws = SignalingWebSocket::new(WebSocketClientConnection::new(
+                    options,
+                    SecureRandom::new(),
+                ));
                 ws.connect()?;
-                websocket_closed = false;
                 redirect = true;
-                if flush_ws_output(&mut ws, &mut stream, &mut timers).await? {
+                if flush_ws_output(ws, &mut stream, &mut timers).await? {
                     set_disconnect_reason(
                         &mut disconnect_reason,
                         websocket_closed_without_close_frame(),
@@ -1783,24 +1805,24 @@ impl SoraConnection {
             // DataChannel シグナリングへの切替条件が揃ったら WebSocket を切断する。
             if is_switching_ready(
                 switched_ignore_disconnect_websocket,
-                websocket_closed,
+                ws.is_detached(),
                 switched_received,
                 &self.data_channel_configs,
                 &opened_data_channels,
             ) && let Some(start) = ws_disconnect_delay_start
                 && start.elapsed() >= WS_DISCONNECT_DELAY
-                && ws.state() == ConnectionState::Connected
+                && ws.is_connected()
             {
-                ws.close(CloseCode::NORMAL, "switching to datachannel")?;
+                let _ = ws.start_local_close(&mut *handler, "switching to datachannel")?;
             }
 
-            // websocket_closed=true の間は ws を破棄済みとして扱うため、
+            // WebSocket を切り離している間は ws を破棄済みとして扱うため、
             // flush と close 検知をスキップする。吸収後に flush を続けると
             // 死んだソケットへの write 失敗が警告として繰り返し出る。
-            if !websocket_closed {
+            if !ws.is_detached() {
                 // WebSocket クローズ検知 (CloseConnection 出力 / ws.state() == Closed) を 1 箇所に集約する。
                 // ignore_disconnect_websocket=true 成立時は break せず DataChannel シグナリングを継続する。
-                let close_emitted = match flush_ws_output(&mut ws, &mut stream, &mut timers).await {
+                let close_emitted = match flush_ws_output(ws, &mut stream, &mut timers).await {
                     Ok(emitted) => emitted,
                     Err(e) => {
                         if switched_ignore_disconnect_websocket && use_data_channel_signaling {
@@ -1811,7 +1833,8 @@ impl SoraConnection {
                                 "flush WebSocket output failed; continuing DataChannel signaling: {}",
                                 e
                             );
-                            true
+                            ws.detach(&mut *handler, WebSocketCloseReason::Error(e));
+                            continue;
                         } else {
                             return Err(e);
                         }
@@ -1819,14 +1842,23 @@ impl SoraConnection {
                 };
 
                 if close_emitted || ws.state() == ConnectionState::Closed {
+                    let reason = if ws.is_local_closing() {
+                        // SDK が閉じ始めた WebSocket が相手の Close フレームを
+                        // 受信せずに閉じたため、タイムアウトとして扱う。
+                        Error::WebSocketCloseTimeout
+                    } else {
+                        Error::WebSocketEof
+                    };
+                    let reason = WebSocketCloseReason::Error(reason);
                     if switched_ignore_disconnect_websocket && use_data_channel_signaling {
                         rtc_log_info!("WebSocket closed; continuing DataChannel signaling");
-                        websocket_closed = true;
+                        ws.detach(&mut *handler, reason);
                         continue;
                     } else {
+                        ws.finish(&mut *handler, reason);
                         // 保持していた Close フレームがあればそれを理由に使い、無ければ
                         // Close フレームを伴わない切断として扱う。
-                        let reason = match websocket_close_frame.take() {
+                        let reason = match ws.take_close_frame() {
                             Some((code, reason)) => {
                                 disconnect_reason_from_websocket_close(code, &reason)
                             }
@@ -1853,11 +1885,9 @@ impl SoraConnection {
         } else if use_data_channel_signaling && !opened_data_channels.is_empty() {
             // DataChannel シグナリングを利用している場合は、
             // disconnect_wait_timeout を上限にクローズ完了を待機する。
-            let deadline = tokio::time::Instant::now() + disconnect_wait_timeout;
+            let deadline = tokio::time::Instant::now() + self.config.disconnect_wait_timeout;
             // .await を超える値を渡す場合は Send である必要があるが、&data_channels は
-            // Send でないためエラーになるので、self.data_channels で所有権ごと渡す。
-            // これ以降 self.data_channels は利用できないので、
-            // 問題になるようならインターフェースを &mut data_channels に変更すること。
+            // Send でないため、所有権ごと渡す。
             let data_channels = self.data_channels;
             wait_data_channels_close(
                 &mut self.event_rx,
@@ -1875,32 +1905,31 @@ impl SoraConnection {
             notify_close_for_remaining(&mut *handler, &mut opened_data_channels);
         }
 
-        // websocket_closed=true は WebSocket のソケットが死んでいるか ws 層が failed 状態で、
+        // WebSocket を切り離している場合はソケットが死んでいるか ws 層が failed 状態で、
         // 正常な close handshake が成立しない。この状態で close handshake を実行すると
         // 死んだソケットへの I/O が失敗し、ユーザー主導の正常切断にもかかわらず
         // run() が Err を返してしまうため、close handshake をスキップする。
-        if !websocket_closed {
+        if !ws.is_detached() {
             // close handshake 中の I/O エラーを吸収する条件を渡す。
             // - ignore 構成とユーザー主導の切断: 切断とサーバー側の RST が同時に起きると
-            //   websocket_closed が立つ前に close handshake へ入り、死んだソケットへの
+            //   WebSocket を切り離す前に close handshake へ入り、死んだソケットへの
             //   書き込みが失敗しうる
             // - Close フレームを伴わない WebSocket の切断: ソケットが既に死んでいる
-            // server_close_received も吸収条件に含まれるが、close handshake 中に受信した
-            // WebSocket Close フレームで on_websocket_close を通知する判定にも使うため、
-            // 別引数のままにする。
             close_websocket_handshake(
-                &mut ws,
+                ws,
                 &mut stream,
                 &mut timers,
                 &mut *handler,
-                server_close_received,
-                (switched_ignore_disconnect_websocket && use_data_channel_signaling)
-                    || user_initiated_disconnect
-                    || matches!(
-                        disconnect_reason.as_ref(),
-                        Some(DisconnectReason::WebSocketClosed { code: None, .. })
-                    ),
-                websocket_close_timeout,
+                CloseWebSocketHandshakeOptions {
+                    absorb_errors: server_close_received
+                        || (switched_ignore_disconnect_websocket && use_data_channel_signaling)
+                        || user_initiated_disconnect
+                        || matches!(
+                            disconnect_reason.as_ref(),
+                            Some(DisconnectReason::WebSocketClosed { code: None, .. })
+                        ),
+                    timeout: self.config.websocket_close_timeout,
+                },
             )
             .await?;
         }
@@ -2321,7 +2350,7 @@ impl SoraConnection {
     fn send_message_for_signaling<R: RandomSource>(
         &mut self,
         handler: &mut dyn SoraConnectionEventHandler,
-        ws: &mut WebSocketClientConnection<R>,
+        ws: &mut SignalingWebSocket<R>,
         use_data_channel_signaling: bool,
         message: &str,
     ) -> Result<()> {
@@ -2332,7 +2361,7 @@ impl SoraConnection {
                 message,
             );
             self.send_data_channel_message("signaling", message.as_bytes())
-        } else if ws.state() == ConnectionState::Connected {
+        } else if ws.is_connected() {
             handler.on_signaling_message(
                 SignalingType::WebSocket,
                 SignalingDirection::Sent,
@@ -2350,7 +2379,7 @@ impl SoraConnection {
     /// WebSocket 経由でテキストメッセージを送信する。
     fn send_websocket_message<R: RandomSource>(
         &self,
-        ws: &mut WebSocketClientConnection<R>,
+        ws: &mut SignalingWebSocket<R>,
         message: &str,
     ) -> Result<()> {
         rtc_log_info!("[WebSocket] Sent text message of {} bytes", message.len());
@@ -2656,17 +2685,17 @@ fn is_data_channel_signaling_ready(
 ///
 /// 次の 3 条件をすべて満たしたときだけ true を返す:
 /// - `switched` メッセージで `switched_ignore_disconnect_websocket` が true を受信済み
-/// - `websocket_closed` が false
+/// - `websocket_detached` が false
 /// - `is_data_channel_signaling_ready` が true (全設定 DataChannel が Open 済み)
 fn is_switching_ready(
     switched_ignore_disconnect_websocket: bool,
-    websocket_closed: bool,
+    websocket_detached: bool,
     switched_received: bool,
     data_channel_configs: &[DataChannelConfig],
     opened_labels: &HashSet<String>,
 ) -> bool {
     switched_ignore_disconnect_websocket
-        && !websocket_closed
+        && !websocket_detached
         && is_data_channel_signaling_ready(switched_received, data_channel_configs, opened_labels)
 }
 
@@ -3724,7 +3753,7 @@ async fn connect_signaling_urls(
 }
 
 async fn flush_ws_output<R: RandomSource>(
-    ws: &mut WebSocketClientConnection<R>,
+    ws: &mut SignalingWebSocket<R>,
     stream: &mut ClientStream,
     timers: &mut TimerManager,
 ) -> Result<bool> {
@@ -3750,83 +3779,174 @@ async fn flush_ws_output<R: RandomSource>(
     Ok(false)
 }
 
+/// close handshake の動作を指定するオプション。
+#[derive(Debug, Clone, Copy)]
+struct CloseWebSocketHandshakeOptions {
+    /// close handshake 中の I/O エラーを警告に落として `Ok(())` を返すか。
+    absorb_errors: bool,
+    /// close handshake 全体のタイムアウト。
+    timeout: Duration,
+}
+
+/// WebSocket が閉じるまで出力の flush と受信処理を続ける。
+///
+/// 呼び出し元が Close フレームを送信済みであることを前提とする。
+/// 相手から Close フレームを受信した場合は
+/// [SoraConnectionEventHandler::on_websocket_close] を通知する。
+///
+/// close handshake が完了した場合は `Ok(())` を返す。Close フレームを受信せずに
+/// EOF で閉じた場合は [Error::WebSocketEof]、待機が `timeout` を超えた場合は
+/// [Error::WebSocketCloseTimeout] を返す。I/O エラーやフレーム処理のエラーが
+/// 発生した場合はそのエラーを返す。
+async fn wait_websocket_close<R: RandomSource>(
+    ws: &mut SignalingWebSocket<R>,
+    stream: &mut ClientStream,
+    timers: &mut TimerManager,
+    handler: &mut dyn SoraConnectionEventHandler,
+    timeout: Duration,
+) -> Result<()> {
+    let close_result = tokio::time::timeout(timeout, async {
+        loop {
+            if flush_ws_output(ws, stream, timers).await? {
+                return Ok(());
+            }
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).await?;
+            if n == 0 {
+                return Err(Error::WebSocketEof);
+            }
+            ws.feed_recv_buf(&buf[..n], now()?)?;
+            while let Some(event) = ws.poll_event() {
+                if let ConnectionEvent::Close { code, reason } = event {
+                    ws.handle_close_frame(handler, code.map(|c| c.0), reason);
+                }
+            }
+            if ws.state() == ConnectionState::Closed {
+                return Ok(());
+            }
+        }
+    })
+    .await;
+    match close_result {
+        Ok(result) => result,
+        Err(_) => Err(Error::WebSocketCloseTimeout),
+    }
+}
+
+/// WebSocket を自発的に閉じ、close handshake の完了を待つ。
+///
+/// 完了した場合は [WebSocketCloseReason::SelfClosed] を通知する。Close フレームを
+/// 受信せずに EOF で閉じた場合は [WebSocketCloseReason::Error] で [Error::WebSocketEof]、
+/// タイムアウトした場合は [WebSocketCloseReason::Error] で
+/// [Error::WebSocketCloseTimeout]、I/O エラーが発生した場合は
+/// [WebSocketCloseReason::Error] でそのエラーを通知する。WebSocket がすでに
+/// `Connected` でない場合は Close フレームを送信せず、確立済みで未通知なら
+/// [WebSocketCloseReason::Error] で [Error::WebSocketEof] を通知する。
+async fn close_websocket_locally<R: RandomSource>(
+    ws: &mut SignalingWebSocket<R>,
+    stream: &mut ClientStream,
+    timers: &mut TimerManager,
+    handler: &mut dyn SoraConnectionEventHandler,
+    close_reason: &str,
+    timeout: Duration,
+) {
+    match ws.start_local_close(handler, close_reason) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            rtc_log_warning!("WebSocket local close failed: {}", e);
+            ws.finish(handler, WebSocketCloseReason::Error(e));
+            return;
+        }
+    }
+    match wait_websocket_close(ws, stream, timers, handler, timeout).await {
+        Ok(()) | Err(Error::WebSocketEof) => {
+            // 相手の Close フレームを受信した場合は handle_close_frame が SelfClosed を
+            // 通知済みである。通知されていない場合は Close フレームなしで閉じたものとして
+            // 扱う。
+            ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
+        }
+        Err(Error::WebSocketCloseTimeout) => {
+            rtc_log_warning!("WebSocket local close timed out");
+            ws.finish(
+                handler,
+                WebSocketCloseReason::Error(Error::WebSocketCloseTimeout),
+            );
+        }
+        Err(e) => {
+            rtc_log_warning!("WebSocket local close failed: {}", e);
+            ws.finish(handler, WebSocketCloseReason::Error(e));
+        }
+    }
+}
+
 /// WebSocket 接続の close handshake を実行する。
 ///
 /// WebSocket が `Connected` の場合のみ Close フレーム (NORMAL, "shutdown") を送信し、
 /// 相手からの Close フレームまたは TCP の EOF を待って接続を終了する。Close フレーム
 /// の送受信が完了するか相手が EOF を返すと `Ok(())` を返す。
 ///
-/// WebSocket が `Connected` 以外の場合は何もせず `Ok(())` を返す。
+/// WebSocket が `Connected` 以外の場合は Close フレームを送信せず、確立済みで
+/// 未通知なら [WebSocketCloseReason::Error] で [Error::WebSocketEof] を通知して
+/// `Ok(())` を返す。
 ///
-/// close handshake 全体は `websocket_close_timeout` を上限とする。タイムアウトした
+/// close handshake 全体は `options.timeout` を上限とする。タイムアウトした
 /// 場合は警告を出力して `Ok(())` を返す。
 ///
-/// close handshake 中に I/O エラーが発生した場合は、`server_close_received` または
-/// `absorb_close_handshake_errors` が `true` なら警告を出力して `Ok(())` を返し、
-/// どちらも `false` なら `Err` を返す。
+/// close handshake 中に I/O エラーが発生した場合は、`options.absorb_errors` が
+/// `true` ならそのエラーを [WebSocketCloseReason::Error] で通知して警告を出力し
+/// `Ok(())` を返す。`false` なら `Err` を返し、エラーの通知は `run` の終了時に
+/// [WebSocketCloseReason::Aborted] で行う。
 ///
-/// 引数:
-/// - `server_close_received`: DataChannel 経由の server Close による終了かどうか。
-///   相手からの Close フレームを `handler.on_websocket_close` で通知するかの判定に使う。
-/// - `absorb_close_handshake_errors`: 接続の終了が確定していて、ソケットが既に
-///   死んでいる可能性がある経路かどうか。呼び出し元が、ignore 構成で DataChannel
-///   シグナリングに切り替えた後、ユーザー主導の切断、Close フレームを伴わない
-///   WebSocket の切断で `true` を渡す。
+/// close handshake 中に Close フレームを受信した場合は、
+/// [WebSocketCloseReason::CloseFrame] でクローズを通知する。Close フレームを受信せずに
+/// 切断した場合は [WebSocketCloseReason::Error] で [Error::WebSocketEof]、タイムアウトした
+/// 場合は [WebSocketCloseReason::Error] で [Error::WebSocketCloseTimeout]、
+/// `options.absorb_errors` が `true` で I/O エラーが発生した場合は
+/// [WebSocketCloseReason::Error] でそのエラーを通知する。通知は WebSocket ごとに 1 回に
+/// 抑える。
 async fn close_websocket_handshake<R: RandomSource>(
-    ws: &mut WebSocketClientConnection<R>,
+    ws: &mut SignalingWebSocket<R>,
     stream: &mut ClientStream,
     timers: &mut TimerManager,
     handler: &mut dyn SoraConnectionEventHandler,
-    server_close_received: bool,
-    absorb_close_handshake_errors: bool,
-    websocket_close_timeout: Duration,
+    options: CloseWebSocketHandshakeOptions,
 ) -> Result<()> {
-    if ws.state() == ConnectionState::Connected {
-        let close_result = tokio::time::timeout(websocket_close_timeout, async {
-            ws.close(CloseCode::NORMAL, "shutdown")?;
-            loop {
-                if flush_ws_output(ws, stream, timers).await? {
-                    return Ok::<_, Error>(());
-                }
-                let mut buf = vec![0u8; 8192];
-                let n = stream.read(&mut buf).await?;
-                if n == 0 {
-                    return Ok(());
-                }
-                ws.feed_recv_buf(&buf[..n], now()?)?;
-                // server Close の終了処理では、Sora が送信した WebSocket Close
-                // フレームを検出して on_websocket_close を通知する。
-                // server Close メッセージと WebSocket Close フレームは別経路で
-                // 届くため、処理順のレースで Close フレームが未処理のまま残る
-                // 場合がある。ここで読み取ることで、on_websocket_close を
-                // 決定的に 1 回だけ通知する。
-                // server Close 以外の終了経路では従来どおりイベントを破棄する。
-                while let Some(event) = ws.poll_event() {
-                    if server_close_received && let ConnectionEvent::Close { code, reason } = event
-                    {
-                        handler.on_websocket_close(code.map(|c| c.0), &reason);
-                    }
-                }
-                if ws.state() == ConnectionState::Closed {
-                    return Ok(());
-                }
+    if ws.is_connected() {
+        if let Err(e) = ws.close(CloseCode::NORMAL, "shutdown") {
+            if options.absorb_errors {
+                rtc_log_warning!("WebSocket close handshake failed: {}", e);
+                ws.finish(handler, WebSocketCloseReason::Error(e));
+                return Ok(());
             }
-        })
-        .await;
-        match close_result {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                if server_close_received || absorb_close_handshake_errors {
-                    rtc_log_warning!("WebSocket close handshake failed: {}", e);
-                } else {
-                    return Err(e);
-                }
-            }
-            Err(_) => {
-                rtc_log_warning!("WebSocket close timed out");
-            }
+            return Err(e);
         }
+        return match wait_websocket_close(ws, stream, timers, handler, options.timeout).await {
+            Ok(()) | Err(Error::WebSocketEof) => {
+                ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
+                Ok(())
+            }
+            Err(Error::WebSocketCloseTimeout) => {
+                rtc_log_warning!("WebSocket close timed out");
+                ws.finish(
+                    handler,
+                    WebSocketCloseReason::Error(Error::WebSocketCloseTimeout),
+                );
+                Ok(())
+            }
+            Err(e) => {
+                if options.absorb_errors {
+                    rtc_log_warning!("WebSocket close handshake failed: {}", e);
+                    ws.finish(handler, WebSocketCloseReason::Error(e));
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }
+        };
     }
+    // Close フレームを受信せずに切断した場合も、WebSocket が確立済みなら通知する。
+    ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
     Ok(())
 }
 
@@ -4256,7 +4376,8 @@ mod tests {
 
     /// ユーザー主導の切断の close handshake が、サーバー側から RST で切断された
     /// dead socket への書き込みで I/O エラーになっても `Ok(())` を返すべきことを
-    /// 検証する。
+    /// 検証する。あわせて I/O エラーで切断された場合も `on_websocket_close` が
+    /// `WebSocketCloseReason::Error` で 1 回通知されることを確認する。
     ///
     /// e2e-tests/tests/messaging.rs の `test_messaging_sendrecv` で macOS self-hosted の
     /// CI に一度だけ観測された「クライアント 2 の disconnect が
@@ -4266,15 +4387,13 @@ mod tests {
     /// クライアント 1 の切断を契機にサーバーがクライアント 2 の WebSocket を
     /// RST で切断すると、クライアント 2 の run ループはそれを検知する前に
     /// disconnect コマンドで抜けて close handshake に入る。このとき
-    /// `server_close_received` も ignore 構成でもないため、従来は close handshake の
-    /// 書き込みエラーがそのまま `run()` の `Err` になり、ユーザーが切断を要求した
-    /// にもかかわらず disconnect が失敗してしまう。
+    /// ユーザー主導の切断では close handshake の書き込みエラーを warning に落として
+    /// `Ok(())` を返す必要がある。
     ///
     /// 本テストは実 WebSocket コネクションをローカルの TCP 上で確立し、
     /// サーバー側ソケットを RST で切断してから `close_websocket_handshake` を
     /// 実行することで、この経路を決定的に再現する。ユーザー主導の切断は
-    /// `server_close_received=false` かつ吸収条件の合成 bool を `true` (ユーザー主導の
-    /// 切断を表す) にして表す。モックやスタブは使わない。
+    /// `absorb_errors=true` で表す。モックやスタブは使わない。
     #[tokio::test]
     async fn close_websocket_handshake_does_not_fail_user_disconnect_on_dead_socket() {
         use shiguredo_websocket::{
@@ -4301,7 +4420,8 @@ mod tests {
         let mut timers = TimerManager::new(timer_tx);
         let mut client_stream = ClientStream::new_plain(client_tcp);
         let options = ClientConnectionOptions::new("127.0.0.1", "/signaling");
-        let mut client_ws = WebSocketClientConnection::new(options, SecureRandom::new());
+        let mut client_ws =
+            SignalingWebSocket::new(WebSocketClientConnection::new(options, SecureRandom::new()));
         client_ws
             .connect()
             .expect("WebSocket クライアントの接続開始に失敗しました");
@@ -4352,6 +4472,7 @@ mod tests {
             ConnectionState::Connected,
             "WebSocket クライアントが Connected になっていません"
         );
+        client_ws.mark_connected();
 
         // サーバー側ソケットを SO_LINGER=0 付きでクローズし、RST で切断する。
         let std_server = server_tcp
@@ -4366,25 +4487,33 @@ mod tests {
         // RST がクライアント側に届くのを待つ。
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        // ユーザー主導の切断 (server_close_received=false、吸収条件の合成 bool=true) の
-        // 条件で close handshake を実行する。これは messaging テストのクライアント 2
-        // と同じ条件である。ユーザーが切断を要求している以上、close handshake の
-        // 失敗は warning に落として Ok(()) を返すべきである。
+        // ユーザー主導の切断 (absorb_errors=true) の条件で
+        // close handshake を実行する。これは messaging テストのクライアント 2 と同じ
+        // 条件である。ユーザーが切断を要求している以上、close handshake の失敗は
+        // warning に落として Ok(()) を返すべきである。
         let mut handler = RecordingHandler::default();
         let result = close_websocket_handshake(
             &mut client_ws,
             &mut client_stream,
             &mut timers,
             &mut handler,
-            false,
-            true,
-            Duration::from_secs(3),
+            CloseWebSocketHandshakeOptions {
+                absorb_errors: true,
+                timeout: Duration::from_secs(3),
+            },
         )
         .await;
         assert!(
             result.is_ok(),
             "ユーザー主導の切断の close handshake は Ok を返すべきですが Err になりました: {:?}",
             result
+        );
+        assert!(
+            matches!(
+                handler.websocket_close_events.as_slice(),
+                [RecordedWebSocketClose::ConnectionLost { .. }]
+            ),
+            "I/O エラーで切断された場合は Error で 1 回通知する"
         );
     }
 
@@ -4650,12 +4779,12 @@ mod tests {
     }
 
     #[test]
-    fn switching_ready_is_false_when_websocket_closed() {
+    fn switching_ready_is_false_when_websocket_detached() {
         let configs = data_channel_config(&["signaling"]);
         let opened = opened_labels(&["signaling"]);
         assert!(
             !is_switching_ready(true, true, true, &configs, &opened),
-            "websocket_closed=true なら切替条件は false"
+            "websocket_detached=true なら切替条件は false"
         );
     }
 
@@ -4675,7 +4804,7 @@ mod tests {
         let opened = opened_labels(&["signaling", "#messaging"]);
         assert!(
             is_switching_ready(true, false, true, &configs, &opened),
-            "switched 受信済み・websocket 未クローズ・全チャンネル Open なら切替条件は true"
+            "switched 受信済み・WebSocket 未切り離し・全チャンネル Open なら切替条件は true"
         );
     }
 
@@ -5937,6 +6066,18 @@ mod tests {
         push_count: usize,
         message_count: usize,
         message_data: Vec<Vec<u8>>,
+        websocket_close_events: Vec<RecordedWebSocketClose>,
+    }
+
+    /// `on_websocket_close` の通知内容をテスト用に所有権付きで記録する。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum RecordedWebSocketClose {
+        CloseFrame { code: Option<u16>, reason: String },
+        SelfClosed,
+        Eof,
+        ConnectionLost { error: String },
+        Timeout,
+        Aborted,
     }
 
     impl SoraConnectionEventHandler for RecordingHandler {
@@ -5973,6 +6114,24 @@ mod tests {
         fn on_data_channel_close(&mut self, label: &str) {
             self.data_channel_close_count += 1;
             self.data_channel_close_labels.push(label.to_string());
+        }
+
+        fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
+            let reason = match reason {
+                WebSocketCloseReason::CloseFrame { code, reason } => {
+                    RecordedWebSocketClose::CloseFrame { code, reason }
+                }
+                WebSocketCloseReason::SelfClosed => RecordedWebSocketClose::SelfClosed,
+                WebSocketCloseReason::Error(error) => match error {
+                    Error::WebSocketEof => RecordedWebSocketClose::Eof,
+                    Error::WebSocketCloseTimeout => RecordedWebSocketClose::Timeout,
+                    error => RecordedWebSocketClose::ConnectionLost {
+                        error: error.to_string(),
+                    },
+                },
+                WebSocketCloseReason::Aborted => RecordedWebSocketClose::Aborted,
+            };
+            self.websocket_close_events.push(reason);
         }
     }
 

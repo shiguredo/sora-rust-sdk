@@ -103,20 +103,26 @@ C++ SDK の複数シグナリング URL に準拠した設計。
 
 ## OnWsClose コールバック
 
-WebSocket の Close フレーム受信時に呼び出されるコールバック。
+WebSocket 接続が確立した後にクローズされたときに呼び出されるコールバック。
 
-- コールバックのシグネチャ: `Fn(Option<u16>, &str)`
-  - 第 1 引数: close code (`Option<u16>`)。サーバーが close code を送信しなかった場合は `None`
-  - 第 2 引数: reason (`&str`)
-- `ConnectionEvent::Close` の受信時、WebSocket ループを抜ける前に呼び出される
+- コールバックのシグネチャ: `fn on_websocket_close(&mut self, reason: WebSocketCloseReason)`
+- 1 つの WebSocket 接続について、確立後は必ず 1 回呼び出される
+- 通知する契機は `WebSocketCloseReason` の variant で表す
+  - `CloseFrame { code, reason }`: SDK が閉じ始めていない状態で Sora サーバーから Close フレームを受信した場合。`code` は Close フレームに close code が無い場合は `None`
+  - `SelfClosed`: SDK が自発的に WebSocket を閉じ、close handshake が完了した場合。C++ SDK の `1000` と `"SELF-CLOSED"` に相当する
+  - `Error(error)`: WebSocket のクローズ処理でエラーが発生した場合。Close フレームを受信せずに接続が閉じた場合は `Error::WebSocketEof`、接続の読み書きや WebSocket のフレーム処理でエラーが発生した場合はそのエラー、close handshake がタイムアウトした場合は `Error::WebSocketCloseTimeout` を保持する
+  - `Aborted`: 接続全体の終了に伴い、WebSocket を閉じる前に `run` が終了した場合。`run` がエラーで終了した場合は、そのエラーを `run` の戻り値で取得する
+- WebSocket の確立前は呼び出されない
+- リダイレクトでは旧 WebSocket の close handshake が完了してから新しい WebSocket に接続する
 
 ### C++ SDK との比較
 
 | 項目 | C++ SDK | Rust SDK |
 |---|---|---|
 | コールバック名 | `OnWsClose` | `on_websocket_close` |
-| close code の型 | `int` | `Option<u16>` |
-| reason の型 | `std::string` | `&str` |
+| 引数 | close code (`int`) と reason (`std::string`) | `WebSocketCloseReason` |
+
+Close フレームを受信せずに読み取りエラーや EOF で切断された場合、C++ SDK は Boost.Beast の既定値である `1005` と空文字列を渡します。Rust SDK は WebSocket のクローズ処理で発生したエラーを `WebSocketCloseReason::Error` にまとめ、Close フレームを受信せずに接続が閉じた場合は `Error::WebSocketEof`、接続の読み書きやフレーム処理でエラーが発生した場合はそのエラー、close handshake がタイムアウトした場合は `Error::WebSocketCloseTimeout` を保持します。C++ SDK がタイムアウト時に `4999` を渡すのに対し、Rust SDK は `Error::WebSocketCloseTimeout` を渡します。
 
 ## OnSignalingMessage コールバック
 

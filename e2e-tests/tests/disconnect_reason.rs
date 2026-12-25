@@ -9,11 +9,28 @@ use std::time::Duration;
 
 use e2e_tests::proxy::ProxyHarness;
 use e2e_tests::{
-    SoraTestConnection, SoraTestEvent, api_url, build_metadata_with_access_token,
-    build_recvonly_data_channel_signaling_connection, disconnect_channel, generate_channel_id,
-    load_env, secret_key, signaling_urls,
+    SoraTestConnection, SoraTestEvent, SoraTestWebsocketClose, api_url,
+    build_metadata_with_access_token, build_recvonly_data_channel_signaling_connection,
+    disconnect_channel, generate_channel_id, load_env, secret_key, signaling_urls,
 };
 use sora_sdk::{DisconnectReason, Role, SoraConnectionContext};
+
+/// on_websocket_close が指定した内容で通知されるまで待つ。
+///
+/// 通知回数は呼び出し側で確認する。
+async fn wait_for_websocket_close(
+    connection: &mut SoraTestConnection,
+    expected: SoraTestWebsocketClose,
+    timeout: Duration,
+) {
+    connection
+        .wait_for_event(
+            |event| matches!(event, SoraTestEvent::WebsocketClose(actual) if *actual == expected),
+            timeout,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("on_websocket_close が {expected:?} で通知されませんでした"));
+}
 
 /// WebSocket シグナリングで接続し、クライアントからの切断で終了したときの理由を確認する。
 #[tokio::test]
@@ -50,6 +67,25 @@ async fn disconnect_reason_is_client_disconnect() {
         DisconnectReason::ClientDisconnect,
         "クライアントからの切断の理由は ClientDisconnect になる必要があります"
     );
+
+    // クライアントからの切断では、サーバーから受信した Close フレームの
+    // code と reason が on_websocket_close に 1 回通知される。
+    wait_for_websocket_close(
+        &mut connection,
+        SoraTestWebsocketClose::CloseFrame {
+            code: Some(1000),
+            reason: "TYPE-DISCONNECT".to_string(),
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    let websocket_close_count = connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "クライアントからの切断で on_websocket_close は 1 回だけ通知される必要があります"
+    );
 }
 
 /// DataChannel シグナリングで接続し、クライアントからの切断で終了したときの理由を確認する。
@@ -69,14 +105,14 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling() {
         .wait_for_switched(Duration::from_secs(15))
         .await
         .expect("switched 通知の受信がタイムアウトしました");
-    // SDK が WebSocket を閉じて DataChannel シグナリングへ切り替えるまで待つ。
-    connection
-        .wait_for_event(
-            |event| matches!(event, SoraTestEvent::WebsocketClose { .. }),
-            Duration::from_secs(60),
-        )
-        .await
-        .expect("WebSocket Close コールバックが届きませんでした");
+    // SDK が WebSocket を自分で閉じて DataChannel シグナリングへ切り替えるとき、
+    // SelfClosed が通知される。
+    wait_for_websocket_close(
+        &mut connection,
+        SoraTestWebsocketClose::SelfClosed,
+        Duration::from_secs(60),
+    )
+    .await;
 
     connection
         .disconnect()
@@ -90,6 +126,89 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling() {
         reason,
         DisconnectReason::ClientDisconnect,
         "クライアントからの切断の理由は ClientDisconnect になる必要があります"
+    );
+    let websocket_close_count = connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "switched 後の自己クローズで on_websocket_close は 1 回だけ通知される必要があります"
+    );
+}
+
+/// DataChannel シグナリングを有効にしたまま WebSocket を接続した状態で
+/// クライアントから切断し、サーバーから受信した Close フレームが
+/// on_websocket_close に 1 回通知されることを確認する。
+#[tokio::test]
+async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling_with_websocket_connected()
+{
+    load_env();
+
+    let urls = signaling_urls().expect("TEST_SIGNALING_URLS が必要");
+    let channel_id = generate_channel_id();
+    let context = SoraConnectionContext::new().expect("コンテキスト作成失敗");
+    let mut builder = SoraTestConnection::builder(context, urls, channel_id, Role::RecvOnly)
+        .data_channel_signaling(true)
+        .ignore_disconnect_websocket(false);
+    if let Some(token) = secret_key() {
+        builder = builder.metadata(build_metadata_with_access_token(&token));
+    }
+    let mut connection = builder
+        .connect()
+        .expect("SoraTestConnection の作成に失敗しました");
+
+    connection
+        .wait_for_switched(Duration::from_secs(15))
+        .await
+        .expect("switched 通知の受信がタイムアウトしました");
+    // DataChannel シグナリングへ切り替わるよう、全 DataChannel の open を待つ。
+    for label in ["signaling", "stats", "notify", "push", "rpc"] {
+        connection
+            .wait_for_data_channel_open(|actual| actual == label, Duration::from_secs(15))
+            .await
+            .unwrap_or_else(|_| panic!("DataChannel '{label}' の open が観測されませんでした"));
+    }
+
+    // 切断前は WebSocket が接続中であり、on_websocket_close は通知されていない。
+    let websocket_close_count_before = connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        websocket_close_count_before, 0,
+        "切断前に on_websocket_close が通知されていてはいけません"
+    );
+
+    connection
+        .disconnect()
+        .await
+        .expect("disconnect に失敗しました");
+    let reason = connection
+        .wait_for_run_finished(Duration::from_secs(15))
+        .await
+        .expect("run task は Ok で終了する必要があります");
+    assert_eq!(
+        reason,
+        DisconnectReason::ClientDisconnect,
+        "クライアントからの切断の理由は ClientDisconnect になる必要があります"
+    );
+
+    // クライアントからの切断では、サーバーから受信した Close フレームの
+    // code と reason が on_websocket_close に 1 回通知される。
+    wait_for_websocket_close(
+        &mut connection,
+        SoraTestWebsocketClose::CloseFrame {
+            code: Some(1000),
+            reason: "TYPE-DISCONNECT".to_string(),
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    let websocket_close_count = connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "DataChannel シグナリング併用時のクライアントからの切断で on_websocket_close は 1 回だけ通知される必要があります"
     );
 }
 
@@ -155,10 +274,10 @@ async fn disconnect_reason_is_signaling_error() {
             |event| {
                 matches!(
                     event,
-                    SoraTestEvent::WebsocketClose {
+                    SoraTestEvent::WebsocketClose(SoraTestWebsocketClose::CloseFrame {
                         code: Some(4490),
                         ..
-                    }
+                    })
                 )
             },
             Duration::from_secs(15),
@@ -220,5 +339,20 @@ async fn disconnect_reason_is_websocket_closed_on_closed_without_close_frame() {
             reason: String::new(),
         },
         "Close フレームを伴わない WebSocket の切断の理由は code 無しの WebSocketClosed になる必要があります"
+    );
+
+    // Close フレームを受信せずに切断された場合も、on_websocket_close は 1 回通知される。
+    wait_for_websocket_close(
+        &mut connection,
+        SoraTestWebsocketClose::Eof,
+        Duration::from_secs(10),
+    )
+    .await;
+    let websocket_close_count = connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "Close フレームを伴わない WebSocket の切断で on_websocket_close は 1 回だけ通知される必要があります"
     );
 }

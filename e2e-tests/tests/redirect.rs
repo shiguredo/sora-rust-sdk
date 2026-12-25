@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use e2e_tests::{
-    SoraTestConnection, build_metadata_with_access_token, generate_access_token,
-    generate_channel_id, load_env, secret_key, signaling_urls,
+    SoraTestConnection, SoraTestEvent, SoraTestWebsocketClose, build_metadata_with_access_token,
+    generate_access_token, generate_channel_id, load_env, secret_key, signaling_urls,
 };
 use sora_sdk::{Role, SignalingDirection, SignalingType, SoraConnectionContext};
 
@@ -95,6 +95,28 @@ async fn test_redirect() {
         )
         .await
         .expect("redirect 後の offer を受信できませんでした");
+
+    // redirect で旧 WebSocket を閉じたとき、旧 WebSocket のクローズが
+    // SelfClosed として 1 回通知される。
+    second_connection
+        .wait_for_event(
+            |event| {
+                matches!(
+                    event,
+                    SoraTestEvent::WebsocketClose(SoraTestWebsocketClose::SelfClosed)
+                )
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("redirect で旧 WebSocket の on_websocket_close が通知されませんでした");
+    let websocket_close_count = second_connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "redirect で旧 WebSocket について on_websocket_close は 1 回だけ通知される必要があります"
+    );
 
     second_connection
         .disconnect_and_wait(Duration::from_secs(10))

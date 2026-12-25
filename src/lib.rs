@@ -95,7 +95,7 @@ pub use crate::connection::{
 pub use crate::connection_context::{
     AdmConfig, SoraConnectionContext, SoraConnectionContextConfig,
 };
-pub use crate::connection_event_handler::SoraConnectionEventHandler;
+pub use crate::connection_event_handler::{SoraConnectionEventHandler, WebSocketCloseReason};
 pub use crate::error::{Error, Result};
 #[cfg(feature = "libcamera")]
 pub use crate::libcamera::{

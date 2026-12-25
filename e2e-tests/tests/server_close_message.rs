@@ -104,7 +104,7 @@ async fn assert_close_message_notified_once(connection: &mut SoraTestConnection)
 /// run 終了後の合計回数が 1 回であることで確認する。
 async fn assert_websocket_close_not_duplicated(connection: &mut SoraTestConnection) {
     let count = connection
-        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose { .. }))
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
         .await;
     assert_eq!(
         count, 1,
@@ -175,7 +175,7 @@ async fn server_close_message_terminates_run_while_websocket_connected() {
 
     // API request 開始前に on_websocket_close が未通知であることを確認する。
     let websocket_close_count_before_api = connection
-        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose { .. }))
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
         .await;
     assert_eq!(
         websocket_close_count_before_api, 0,
@@ -244,7 +244,7 @@ async fn server_close_message_terminates_run_after_websocket_closed() {
     // 余裕を見て 20 秒で待つ。
     connection
         .wait_for_event(
-            |event| matches!(event, SoraTestEvent::WebsocketClose { .. }),
+            |event| matches!(event, SoraTestEvent::WebsocketClose(_)),
             Duration::from_secs(20),
         )
         .await

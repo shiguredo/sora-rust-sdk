@@ -124,6 +124,10 @@ pub enum Error {
     },
     /// WebSocket のエラー。内部エラーとして [`shiguredo_websocket::Error`] を保持する。
     Websocket(shiguredo_websocket::Error),
+    /// WebSocket が Close フレームを受信せずに切断した。
+    WebSocketEof,
+    /// WebSocket の close handshake がタイムアウトした。
+    WebSocketCloseTimeout,
     /// IO エラー。内部エラーとして [`std::io::Error`] を保持する。
     Io(io::Error),
     /// JSON のパースに失敗した。内部エラーとして [`JsonParseError`] を保持する。
@@ -433,6 +437,12 @@ impl std::fmt::Display for Error {
                 write!(f, "TLS 接続に失敗しました: {host}: {source}")
             }
             Error::Websocket(err) => write!(f, "WebSocket エラー: {err}"),
+            Error::WebSocketEof => {
+                f.write_str("WebSocket が Close フレームを受信せずに切断されました")
+            }
+            Error::WebSocketCloseTimeout => {
+                f.write_str("WebSocket の close handshake がタイムアウトしました")
+            }
             Error::Io(err) => write!(f, "IO エラー: {err}"),
             Error::JsonParse(err) => write!(f, "JSON エラー: {err}"),
             Error::Webrtc(err) => write!(f, "WebRTC エラー: {err}"),

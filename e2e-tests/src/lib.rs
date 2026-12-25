@@ -792,6 +792,6 @@ pub use fake_audio_device_module::{FakeAudioDeviceModule, FakeAudioDeviceModuleC
 pub use fake_video_capturer::{FakeVideoCapturer, FakeVideoCapturerConfig};
 
 pub use test_connection::{
-    SoraTestConnection, SoraTestConnectionBuilder, SoraTestEvent,
+    SoraTestConnection, SoraTestConnectionBuilder, SoraTestEvent, SoraTestWebsocketClose,
     build_recvonly_data_channel_signaling_connection,
 };

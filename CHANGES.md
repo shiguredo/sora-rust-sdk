@@ -17,6 +17,10 @@
 - [CHANGE] `SoraConnectionEventHandler` の `on_notify` / `on_push` / `on_switched` が JSON メッセージを `JsonString` で受け取るように変更する
   - `on_switched` に引数を追加し、`on_notify` と `on_push` の引数を `&JsonString` に変更する
   - @melpon
+- [CHANGE] `SoraConnectionEventHandler::on_websocket_close` の引数を `WebSocketCloseReason` に変更する
+  - クローズの契機と詳細を `WebSocketCloseReason` で受け取るようになる
+  - `CloseFrame` / `SelfClosed` / `Error` / `Aborted` で通知する
+  - @melpon
 - [ADD] `SoraConnectionBuilder` に `sender_audio_transform` / `receiver_audio_transform_factory` を追加する
   - 送信・受信する音声のエンコード済みフレームを `FrameTransformerHandler` で加工できるようになる
   - 受信側はトラックごとに `FrameTransformerHandler` を生成する関数を受け取る
@@ -38,6 +42,15 @@
 - [ADD] `VideoCodecCapability` に `get_parameters()` を追加する
   - 各実装のバージョンやデバイス名などの付属情報を JSON オブジェクトで取得できるようになる
   - `Openh264VideoCodecCapability` は `version` と `openh264_path`、`VplVideoCodecCapability` は `vpl_impl`、`NvCodecVideoCodecCapability` は `nvcodec_gpu_device_name`、`AmfVideoCodecCapability` は `amf_runtime_version` を返す
+  - @melpon
+- [ADD] WebSocket のクローズを `on_websocket_close` で必ず 1 回通知する
+  - `Error::WebSocketEof` と `Error::WebSocketCloseTimeout` を追加する
+  - SDK 自身が WebSocket を閉じた場合は close handshake の完了時に `WebSocketCloseReason::SelfClosed` で通知する
+  - Close フレームを受信せずに切断された場合は `WebSocketCloseReason::Error` に `Error::WebSocketEof` を保持して通知する
+  - close handshake がタイムアウトした場合は `WebSocketCloseReason::Error` に `Error::WebSocketCloseTimeout` を保持して通知する
+  - 接続の読み書きや WebSocket のフレーム処理でエラーが発生した場合は `WebSocketCloseReason::Error` にそのエラーを保持して通知する
+  - WebSocket の確立後は 1 回だけ通知し、確立前は通知しない
+  - リダイレクトでは旧 WebSocket の close handshake が完了してから新しい WebSocket に接続する
   - @melpon
 - [FIX] sumomo が接続の早期終了時に panic するのを修正する
   - `run()` が `--duration` の経過より先に終了した場合も、`run()` の結果でプロセスを終了する

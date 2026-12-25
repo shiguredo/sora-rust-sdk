@@ -242,7 +242,7 @@ impl SoraConnectionEventHandler for MyEventHandler {
     fn on_track(&mut self, transceiver: RtpTransceiver) { /* トラック追加時 */ }
     fn on_remove_track(&mut self, receiver: RtpReceiver) { /* トラック削除時 */ }
     fn on_switched(&mut self, message: &JsonString) { /* switched メッセージ受信時 */ }
-    fn on_websocket_close(&mut self, code: Option<u16>, reason: &str) { /* WebSocket 切断時 */ }
+    fn on_websocket_close(&mut self, reason: WebSocketCloseReason) { /* WebSocket クローズ時 */ }
     fn on_message(&mut self, label: &str, data: &[u8]) { /* メッセージ受信時 */ }
     fn on_data_channel(&mut self, label: &str) { /* DataChannel 作成時 */ }
     fn on_data_channel_open(&mut self, label: &str) { /* DataChannel オープン時 */ }
@@ -327,6 +327,7 @@ let connected = handle.connected_signaling_url().await?;
 | `DisconnectReason::PeerConnectionFailed` | 接続確立後の PeerConnection の失敗による終了 |
 
 `run()` が `Err` で終了した場合と、`run()` の future を破棄または abort した場合は、切断理由を取得できません。
+`on_websocket_close` は WebSocket 接続の確立後、その接続が閉じるまでに必ず 1 回呼ばれます。引数には `WebSocketCloseReason` が渡され、SDK が自発的に WebSocket を閉じて close handshake が完了した場合は `SelfClosed`、SDK が閉じ始めていない状態で相手から Close フレームを受信した場合は `CloseFrame { code, reason }`、Close フレームを受信せずに接続が閉じた場合は `Error(Error::WebSocketEof)`、接続の読み書きや WebSocket のフレーム処理でエラーが発生した場合は `Error(error)`、close handshake がタイムアウトした場合は `Error(Error::WebSocketCloseTimeout)`、接続全体の終了に伴い WebSocket を閉じる前に `run` が終了した場合は `Aborted` で通知します。`run` がエラーで終了した場合の詳細は `run` の戻り値で取得します。リダイレクトでは旧 WebSocket の close handshake が完了してから新しい WebSocket に接続します。
 `on_websocket_close` は WebSocket レベルの切断だけを通知するため、接続全体の終了理由としては `run()` の戻り値を使います。
 
 ### メッセージ受信

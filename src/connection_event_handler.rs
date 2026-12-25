@@ -4,7 +4,37 @@ use shiguredo_webrtc::{
     SignalingState,
 };
 
+use crate::Error;
 use crate::types::{JsonString, SignalingDirection, SignalingType};
+
+/// WebSocket が閉じた契機。
+///
+/// [SoraConnectionEventHandler::on_websocket_close] の引数として渡される。
+/// クローズの原因と、原因から得られる詳細を表す。
+#[derive(Debug)]
+pub enum WebSocketCloseReason {
+    /// Sora サーバーから Close フレームを受信した。
+    CloseFrame {
+        /// 受信した Close フレームの close code。close code が無い場合は `None`。
+        code: Option<u16>,
+        /// 受信した Close フレームの reason。
+        reason: String,
+    },
+    /// SDK が自発的に WebSocket を閉じ、close handshake が完了した。
+    ///
+    /// C++ SDK の `OnWsClose` では `1000` と `"SELF-CLOSED"` を渡す場合に相当する。
+    SelfClosed,
+    /// WebSocket のクローズ処理でエラーが発生した。
+    ///
+    /// Close フレームを受信せずに接続が閉じた場合は [Error::WebSocketEof]、
+    /// close handshake がタイムアウトした場合は [Error::WebSocketCloseTimeout]、
+    /// 接続の読み書きや WebSocket のフレーム処理でエラーが発生した場合はそのエラーを保持する。
+    Error(Error),
+    /// 接続全体の終了に伴い、WebSocket を閉じる前に `run` が終了した。
+    ///
+    /// `run` がエラーで終了した場合は、そのエラーを `run` の戻り値で取得する。
+    Aborted,
+}
 
 /// [SoraConnection](crate::SoraConnection) のイベントを受け取るトレイト。
 ///
@@ -87,14 +117,23 @@ pub trait SoraConnectionEventHandler: Send {
     /// WebSocket 切断の扱いを決める情報を取得できる。
     fn on_switched(&mut self, _message: &JsonString) {}
 
-    /// WebSocket 接続がクローズされたときに呼ばれる。
+    /// WebSocket 接続が確立した後にクローズされたときに呼ばれる。
     ///
-    /// 第一引数はクローズコード（`Some(u16)`）または `None`（正常クローズ以外）、
-    /// 第二引数はクローズ理由の文字列。
+    /// 引数にはクローズの契機と詳細が [WebSocketCloseReason] として渡される。
+    ///
+    /// 1 つの WebSocket 接続について、確立後は必ず 1 回呼ばれる。
+    /// 複数の契機が重なった場合は、最初の契機で 1 回だけ呼ばれる。
+    /// クローズの理由は [WebSocketCloseReason] の各 variant で表される。
+    ///
+    /// 接続全体の終了に伴い、WebSocket を閉じる前に `run` が終了した場合は、
+    /// [WebSocketCloseReason::Aborted] が渡される。`run` がエラーで終了した場合の詳細は
+    /// `run` の戻り値で取得する。
+    ///
+    /// WebSocket の確立前は呼ばれない。
     ///
     /// 接続終了の理由は [SoraConnection::run](crate::SoraConnection::run) の
     /// 戻り値で受け取ること。このコールバックは WebSocket レベルの切断だけを通知する。
-    fn on_websocket_close(&mut self, _code: Option<u16>, _reason: &str) {}
+    fn on_websocket_close(&mut self, _reason: WebSocketCloseReason) {}
 
     /// `#` プレフィックス付きのユーザー定義 DataChannel ラベル経由で
     /// メッセージを受信したときに呼ばれる。
