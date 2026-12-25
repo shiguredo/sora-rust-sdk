@@ -141,6 +141,42 @@ async fn test_redirect() {
         )
         .await
         .expect("redirect で旧 WebSocket の on_websocket_close が通知されませんでした");
+
+    // 旧 WebSocket の close handshake が完了してから、redirect 後の connect が
+    // 送信される順序をイベント履歴で確認する。
+    let (self_closed_index, redirect_connect_index) = {
+        let events = second_connection.events();
+        let self_closed_index = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    SoraTestEvent::WebsocketClose(WebSocketCloseReason::SelfClosed)
+                )
+            })
+            .expect("redirect の SelfClosed がイベント履歴にありません");
+        let redirect_connect_index = events
+            .iter()
+            .position(|event| match event {
+                SoraTestEvent::SignalingMessage {
+                    signaling_type,
+                    direction,
+                    text,
+                } => {
+                    *signaling_type == SignalingType::WebSocket
+                        && *direction == SignalingDirection::Sent
+                        && is_redirect_connect(text)
+                }
+                _ => false,
+            })
+            .expect("redirect: true の connect がイベント履歴にありません");
+        (self_closed_index, redirect_connect_index)
+    };
+    assert!(
+        self_closed_index < redirect_connect_index,
+        "旧 WebSocket の close 完了より前に redirect 後の connect が送信されています"
+    );
+
     let websocket_close_count = second_connection
         .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
         .await;
@@ -153,6 +189,32 @@ async fn test_redirect() {
         .disconnect_and_wait(Duration::from_secs(10))
         .await
         .expect("2 つ目の disconnect に失敗しました");
+
+    // redirect 後の新しい WebSocket についても、切断時の Close フレームが
+    // on_websocket_close に 1 回通知されることを確認する。
+    second_connection
+        .wait_for_event(
+            |event| {
+                matches!(
+                    event,
+                    SoraTestEvent::WebsocketClose(WebSocketCloseReason::CloseFrame {
+                        code: Some(1000),
+                        reason,
+                    }) if reason == "TYPE-DISCONNECT"
+                )
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("redirect 後の WebSocket が CloseFrame で通知されませんでした");
+    let total_websocket_close_count = second_connection
+        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        .await;
+    assert_eq!(
+        total_websocket_close_count, 2,
+        "redirect の旧 WebSocket と新しい WebSocket で on_websocket_close は合計 2 回通知される必要があります"
+    );
+
     first_connection
         .disconnect_and_wait(Duration::from_secs(10))
         .await
