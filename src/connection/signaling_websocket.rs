@@ -71,7 +71,9 @@ impl<R: RandomSource> SignalingWebSocket<R> {
 
     /// 受信データを WebSocket に渡す。
     pub(super) fn feed_recv_buf(&mut self, buf: &[u8], now: Timestamp) -> Result<()> {
-        self.connection.feed_recv_buf(buf, now)?;
+        let result = self.connection.feed_recv_buf(buf, now);
+        self.sync_established();
+        result?;
         Ok(())
     }
 
@@ -103,7 +105,22 @@ impl<R: RandomSource> SignalingWebSocket<R> {
         self.connection.poll_output()
     }
 
-    /// WebSocket 接続が確立したことを記録する。
+    /// self.lifecycle の接続確立の状態を WebSocket の状態と同期する
+    fn sync_established(&mut self) {
+        // ConnectionState が Connected, Closing, Closed なら
+        // 接続が確立したと判断できるので、lifecycle を接続確立状態にする
+        if self.lifecycle == WebSocketLifecycle::Connecting
+            && matches!(
+                self.connection.state(),
+                ConnectionState::Connected | ConnectionState::Closing | ConnectionState::Closed
+            )
+        {
+            self.lifecycle = WebSocketLifecycle::Established;
+        }
+    }
+
+    /// テストで WebSocket 接続が確立した状態を作る。
+    #[cfg(test)]
     pub(super) fn mark_connected(&mut self) {
         if self.lifecycle == WebSocketLifecycle::Connecting {
             self.lifecycle = WebSocketLifecycle::Established;
@@ -199,7 +216,9 @@ impl<R: RandomSource> SignalingWebSocket<R> {
 mod tests {
     use super::*;
     use crate::connection::SecureRandom;
-    use shiguredo_websocket::ClientConnectionOptions;
+    use shiguredo_websocket::{
+        ClientConnectionOptions, ServerConnectionOptions, WebSocketServerConnection,
+    };
 
     #[derive(Default)]
     struct RecordingHandler {
@@ -314,6 +333,73 @@ mod tests {
             ws.take_close_frame(),
             Some((Some(1000), String::new())),
             "受信した Close フレームは切断理由用に保持する"
+        );
+    }
+
+    /// 101 応答と不正なフレームが同じ受信バッファに含まれ、`feed_recv_buf` が
+    /// エラーを返す場合でも、WebSocket の確立状態を記録してクローズ通知を
+    /// 行えることを確認する。
+    #[test]
+    fn handshake_with_invalid_frame_marks_established() {
+        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
+            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
+            SecureRandom::new(),
+        ));
+        ws.connect().expect("接続開始に失敗しました");
+
+        // クライアントが生成したハンドシェイクリクエストをサーバーへ渡し、
+        // 101 応答を生成させる。
+        let mut request = Vec::new();
+        while let Some(output) = ws.poll_output() {
+            if let ConnectionOutput::SendData(data) = output {
+                request.extend_from_slice(&data);
+            }
+        }
+        assert!(
+            !request.is_empty(),
+            "ハンドシェイクリクエストが生成されませんでした"
+        );
+
+        let mut server = WebSocketServerConnection::new(ServerConnectionOptions::new());
+        server
+            .feed_recv_buf(&request)
+            .expect("ハンドシェイクリクエストの処理に失敗しました");
+        assert!(
+            server.handshake_request().is_some(),
+            "ハンドシェイクリクエストが認識されませんでした"
+        );
+        server
+            .accept_handshake_auto()
+            .expect("ハンドシェイクの受理に失敗しました");
+        let mut response = Vec::new();
+        while let Some(output) = server.poll_output() {
+            if let ConnectionOutput::SendData(data) = output {
+                response.extend_from_slice(&data);
+            }
+        }
+        assert!(!response.is_empty(), "101 応答が生成されませんでした");
+
+        // 101 応答に続けて、未定義の opcode を持つフレームを同じバッファへ入れる。
+        response.extend_from_slice(&[0x83, 0x00]);
+        let result = ws.feed_recv_buf(&response, Timestamp::from_millis(0));
+        assert!(
+            result.is_err(),
+            "不正なフレームでエラーになる必要があります"
+        );
+
+        let mut handler = RecordingHandler::default();
+        ws.finish(&mut handler, WebSocketCloseReason::Aborted);
+        assert_eq!(
+            handler.websocket_close_events.len(),
+            1,
+            "ハンドシェイク完了後にエラーで終了しても通知は 1 回行う"
+        );
+        assert!(
+            matches!(
+                &handler.websocket_close_events[0],
+                WebSocketCloseReason::Aborted
+            ),
+            "切断通知は Aborted である必要があります"
         );
     }
 }

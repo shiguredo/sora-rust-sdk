@@ -1517,7 +1517,6 @@ impl SoraConnection {
                     match event {
                         ConnectionEvent::Connected { .. } => {
                             rtc_log_info!("WebSocket connection established");
-                            ws.mark_connected();
                             let connect_message = OutgoingMessage::new_connect(
                                 &self.config.channel_id,
                                 self.config.role,
