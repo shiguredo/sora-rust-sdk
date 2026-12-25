@@ -1,7 +1,7 @@
 # SignalingType と SignalingDirection の数値取得関数を追加する
 
 - Created: 2026-12-25
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-25
 - Branch: feature/add-signaling-enum-numeric-getters
 - Polished: {YYYY-MM-DD}
 
@@ -35,3 +35,11 @@
 
 - `src/types.rs`
 - `CHANGES.md`
+
+## 解決方法
+
+本 issue は対応しない方針とし、closed にする。
+
+- `SignalingType` と `SignalingDirection` は `SoraConnectionEventHandler::on_signaling_message` の引数として SDK が生成し、利用者へ渡すだけである。Rust SDK の API にこの 2 つの enum を数値で受け取る入口は無い
+- 数値は C++ SDK の enum の実装値に由来するもので、Rust SDK 単体の公開 API として数値変換を提供する必要が無い
+- 数値を必要とする利用側が自身の公開 API の値として定義し、Rust SDK の enum variant との対応を網羅的な `match` で管理する
