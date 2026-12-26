@@ -1924,16 +1924,14 @@ impl SoraConnection {
                 &mut stream,
                 &mut timers,
                 &mut *handler,
-                CloseWebSocketHandshakeOptions {
-                    absorb_errors: server_close_received
-                        || (switched_ignore_disconnect_websocket && use_data_channel_signaling)
-                        || user_initiated_disconnect
-                        || matches!(
-                            disconnect_reason.as_ref(),
-                            Some(DisconnectReason::WebSocketClosed { code: None, .. })
-                        ),
-                    timeout: self.config.websocket_close_timeout,
-                },
+                server_close_received
+                    || (switched_ignore_disconnect_websocket && use_data_channel_signaling)
+                    || user_initiated_disconnect
+                    || matches!(
+                        disconnect_reason.as_ref(),
+                        Some(DisconnectReason::WebSocketClosed { code: None, .. })
+                    ),
+                self.config.websocket_close_timeout,
             )
             .await?;
         }
@@ -3803,7 +3801,7 @@ enum WebSocketReadOutcome {
 /// WebSocket から 1 回読み込み、受信データを WebSocket に渡す。
 ///
 /// ピアから切断された場合は [WebSocketReadOutcome::Eof] を返す。
-/// 読み込みまたはフレーム処理に失敗した場合は `Err` を返す。
+/// 受信処理に失敗した場合は `Err` を返す。
 async fn read_websocket<R: RandomSource>(
     ws: &mut SignalingWebSocket<R>,
     stream: &mut ClientStream,
@@ -3836,25 +3834,15 @@ fn handle_remaining_websocket_events<R: RandomSource>(
     }
 }
 
-/// close handshake の動作を指定するオプション。
-#[derive(Debug, Clone, Copy)]
-struct CloseWebSocketHandshakeOptions {
-    /// close handshake 中の I/O エラーを警告に落として `Ok(())` を返すか。
-    absorb_errors: bool,
-    /// close handshake 全体のタイムアウト。
-    timeout: Duration,
-}
-
 /// WebSocket が閉じるまで出力の flush と受信処理を続ける。
 ///
 /// 呼び出し元が Close フレームを送信済みであることを前提とする。
 /// 相手から Close フレームを受信した場合は
 /// [SoraConnectionEventHandler::on_websocket_close] を通知する。
 ///
-/// close handshake が完了した場合は `Ok(())` を返す。Close フレームを受信せずに
-/// EOF で閉じた場合は [Error::WebSocketEof]、待機が `timeout` を超えた場合は
-/// [Error::WebSocketCloseTimeout] を返す。I/O エラーやフレーム処理のエラーが
-/// 発生した場合はそのエラーを返す。
+/// close handshake が完了した場合は `Ok(())` を返す。
+/// close handshake 中にエラーが発生した場合や、待機が `timeout` を超えた場合は
+/// エラーを返す。
 async fn wait_websocket_close<R: RandomSource>(
     ws: &mut SignalingWebSocket<R>,
     stream: &mut ClientStream,
@@ -3872,11 +3860,7 @@ async fn wait_websocket_close<R: RandomSource>(
                 WebSocketReadOutcome::Eof => return Err(Error::WebSocketEof),
                 WebSocketReadOutcome::Data => {}
             }
-            while let Some(event) = ws.poll_event() {
-                if let ConnectionEvent::Close { code, reason } = event {
-                    ws.handle_close_frame(handler, code.map(|c| c.0), reason);
-                }
-            }
+            handle_remaining_websocket_events(ws, handler);
             if ws.state() == ConnectionState::Closed {
                 return Ok(());
             }
@@ -3889,16 +3873,46 @@ async fn wait_websocket_close<R: RandomSource>(
     }
 }
 
+/// close handshake の完了を待ち、結果に応じてクローズを通知する。
+///
+/// close handshake 中にエラーが発生した場合は、`absorb_errors` の指定に従って
+/// `Ok(())` または `Err` を返す。
+async fn wait_websocket_close_and_notify<R: RandomSource>(
+    ws: &mut SignalingWebSocket<R>,
+    stream: &mut ClientStream,
+    timers: &mut TimerManager,
+    handler: &mut dyn SoraConnectionEventHandler,
+    timeout: Duration,
+    absorb_errors: bool,
+) -> Result<()> {
+    match wait_websocket_close(ws, stream, timers, handler, timeout).await {
+        Ok(()) | Err(Error::WebSocketEof) => {
+            ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
+            Ok(())
+        }
+        Err(Error::WebSocketCloseTimeout) => {
+            rtc_log_warning!("WebSocket close handshake timed out");
+            ws.finish(
+                handler,
+                WebSocketCloseReason::Error(Error::WebSocketCloseTimeout),
+            );
+            Ok(())
+        }
+        Err(e) => {
+            if absorb_errors {
+                rtc_log_warning!("WebSocket close handshake failed: {}", e);
+                ws.finish(handler, WebSocketCloseReason::Error(e));
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
 /// WebSocket を自発的に閉じ、close handshake の完了を待つ。
 ///
-/// 完了した場合は [WebSocketCloseReason::SelfClosed] を通知する。Close フレームを
-/// 受信せずに EOF で閉じた場合は [WebSocketCloseReason::Error] で [Error::WebSocketEof]、
-/// タイムアウトした場合は [WebSocketCloseReason::Error] で
-/// [Error::WebSocketCloseTimeout]、I/O エラーが発生した場合は
-/// [WebSocketCloseReason::Error] でそのエラーを通知する。`Connected` なら Close
-/// フレームを送信し、`Closing` なら送信済みの close handshake を待つ。それ以外の
-/// 状態では Close フレームを送信せず、確立済みで未通知なら
-/// [WebSocketCloseReason::Error] で [Error::WebSocketEof] を通知する。
+/// 結果に応じてクローズを通知する。
 async fn close_websocket_locally<R: RandomSource>(
     ws: &mut SignalingWebSocket<R>,
     stream: &mut ClientStream,
@@ -3916,58 +3930,28 @@ async fn close_websocket_locally<R: RandomSource>(
             return;
         }
     }
-    match wait_websocket_close(ws, stream, timers, handler, timeout).await {
-        Ok(()) | Err(Error::WebSocketEof) => {
-            // 相手の Close フレームを受信した場合は handle_close_frame が SelfClosed を
-            // 通知済みである。通知されていない場合は Close フレームなしで閉じたものとして
-            // 扱う。
-            ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
-        }
-        Err(Error::WebSocketCloseTimeout) => {
-            rtc_log_warning!("WebSocket local close timed out");
-            ws.finish(
-                handler,
-                WebSocketCloseReason::Error(Error::WebSocketCloseTimeout),
-            );
-        }
-        Err(e) => {
-            rtc_log_warning!("WebSocket local close failed: {}", e);
-            ws.finish(handler, WebSocketCloseReason::Error(e));
-        }
+    if let Err(e) =
+        wait_websocket_close_and_notify(ws, stream, timers, handler, timeout, true).await
+    {
+        rtc_log_warning!("WebSocket local close failed: {}", e);
     }
 }
 
 /// WebSocket 接続の close handshake を実行する。
 ///
-/// `Connected` なら Close フレーム (NORMAL, "shutdown") を送信し、`Connected` か
-/// `Closing` なら相手からの Close フレームまたは TCP の EOF を待って接続を終了する。
-/// Close フレームの送受信が完了するか相手が EOF を返すと `Ok(())` を返す。
+/// close handshake の結果に応じてクローズを通知する。
+/// close handshake を開始できない場合も `Ok(())` を返す。
+/// close handshake 中にエラーが発生した場合は、`absorb_errors` の指定に従って
+/// `Ok(())` または `Err` を返す。
 ///
-/// `Connected` でも `Closing` でもない場合は Close フレームを送信せず、確立済みで
-/// 未通知なら [WebSocketCloseReason::Error] で [Error::WebSocketEof] を通知して
-/// `Ok(())` を返す。
-///
-/// close handshake 全体は `options.timeout` を上限とする。タイムアウトした
-/// 場合は警告を出力して `Ok(())` を返す。
-///
-/// close handshake 中に I/O エラーが発生した場合は、`options.absorb_errors` が
-/// `true` ならそのエラーを [WebSocketCloseReason::Error] で通知して警告を出力し
-/// `Ok(())` を返す。`false` なら `Err` を返し、エラーの通知は `run` の終了時に
-/// [WebSocketCloseReason::Aborted] で行う。
-///
-/// close handshake 中に Close フレームを受信した場合は、
-/// [WebSocketCloseReason::CloseFrame] でクローズを通知する。Close フレームを受信せずに
-/// 切断した場合は [WebSocketCloseReason::Error] で [Error::WebSocketEof]、タイムアウトした
-/// 場合は [WebSocketCloseReason::Error] で [Error::WebSocketCloseTimeout]、
-/// `options.absorb_errors` が `true` で I/O エラーが発生した場合は
-/// [WebSocketCloseReason::Error] でそのエラーを通知する。通知は WebSocket ごとに 1 回に
-/// 抑える。
+/// close handshake 全体は `timeout` を上限とする。
 async fn close_websocket_handshake<R: RandomSource>(
     ws: &mut SignalingWebSocket<R>,
     stream: &mut ClientStream,
     timers: &mut TimerManager,
     handler: &mut dyn SoraConnectionEventHandler,
-    options: CloseWebSocketHandshakeOptions,
+    absorb_errors: bool,
+    timeout: Duration,
 ) -> Result<()> {
     match ws.start_shutdown_close() {
         Ok(true) => {}
@@ -3976,7 +3960,7 @@ async fn close_websocket_handshake<R: RandomSource>(
             return Ok(());
         }
         Err(e) => {
-            if options.absorb_errors {
+            if absorb_errors {
                 rtc_log_warning!("WebSocket close handshake failed: {}", e);
                 ws.finish(handler, WebSocketCloseReason::Error(e));
                 return Ok(());
@@ -3984,29 +3968,7 @@ async fn close_websocket_handshake<R: RandomSource>(
             return Err(e);
         }
     }
-    match wait_websocket_close(ws, stream, timers, handler, options.timeout).await {
-        Ok(()) | Err(Error::WebSocketEof) => {
-            ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
-            Ok(())
-        }
-        Err(Error::WebSocketCloseTimeout) => {
-            rtc_log_warning!("WebSocket close timed out");
-            ws.finish(
-                handler,
-                WebSocketCloseReason::Error(Error::WebSocketCloseTimeout),
-            );
-            Ok(())
-        }
-        Err(e) => {
-            if options.absorb_errors {
-                rtc_log_warning!("WebSocket close handshake failed: {}", e);
-                ws.finish(handler, WebSocketCloseReason::Error(e));
-                Ok(())
-            } else {
-                Err(e)
-            }
-        }
-    }
+    wait_websocket_close_and_notify(ws, stream, timers, handler, timeout, absorb_errors).await
 }
 
 #[cfg(test)]
@@ -4507,20 +4469,15 @@ mod tests {
         // RST がクライアント側に届くのを待つ。
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        // ユーザー主導の切断 (absorb_errors=true) の条件で
-        // close handshake を実行する。これは messaging テストのクライアント 2 と同じ
-        // 条件である。ユーザーが切断を要求している以上、close handshake の失敗は
-        // warning に落として Ok(()) を返すべきである。
+        // close handshake の失敗を warning に落として Ok(()) を返す条件で実行する。
         let mut handler = RecordingHandler::default();
         let result = close_websocket_handshake(
             &mut client_ws,
             &mut client_stream,
             &mut timers,
             &mut handler,
-            CloseWebSocketHandshakeOptions {
-                absorb_errors: true,
-                timeout: Duration::from_secs(3),
-            },
+            true,
+            Duration::from_secs(3),
         )
         .await;
         assert!(
@@ -4612,10 +4569,8 @@ mod tests {
             &mut client_stream,
             &mut timers,
             &mut handler,
-            CloseWebSocketHandshakeOptions {
-                absorb_errors: false,
-                timeout: Duration::from_secs(2),
-            },
+            false,
+            Duration::from_secs(2),
         )
         .await;
         assert!(result.is_ok(), "close handshake が失敗しました: {result:?}");
