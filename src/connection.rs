@@ -556,6 +556,29 @@ impl SoraConnectionBuilder {
     }
 }
 
+/// connect メッセージと WebSocket 接続で使うクライアント情報。
+struct ClientInfo {
+    user_agent: String,
+    sora_client: String,
+    libwebrtc: String,
+    environment: String,
+}
+
+impl ClientInfo {
+    fn new(config: &SoraConnectionBuilder) -> Self {
+        let sora_client = crate::version::get_sora_client_name();
+        Self {
+            user_agent: config
+                .user_agent
+                .clone()
+                .unwrap_or_else(|| sora_client.clone()),
+            sora_client,
+            libwebrtc: crate::version::get_libwebrtc_name(),
+            environment: crate::version::get_environment_name(),
+        }
+    }
+}
+
 /// [SoraConnection::run] が接続終了時に返す切断理由。
 ///
 /// 接続終了の理由の正本はこの型であり、[SoraConnectionEventHandler::on_websocket_close] は
@@ -1065,6 +1088,8 @@ impl SoraConnection {
             return Err(Error::SignalingUrlsEmpty);
         }
 
+        let client_info = ClientInfo::new(&self.config);
+
         // URL リストをランダム化して負荷分散する (Fisher-Yates シャッフル)
         let mut urls = signaling_urls.clone();
         if urls.len() > 1 {
@@ -1079,11 +1104,6 @@ impl SoraConnection {
         }
 
         let websocket_connection_timeout = self.config.websocket_connection_timeout;
-        let user_agent = self
-            .config
-            .user_agent
-            .clone()
-            .unwrap_or_else(crate::version::get_sora_client_name);
 
         let (mut stream, target, selected_url) = connect_signaling_urls(
             &urls,
@@ -1107,17 +1127,15 @@ impl SoraConnection {
             target.path
         );
 
-        let host_header = format_host_header(&target.host, target.port, target.tls);
-        let options = ClientConnectionOptions::new(&host_header, &target.path)
-            .ping_interval(10_000)
-            .header("User-Agent", &user_agent);
+        let options = build_client_connection_options(
+            &target,
+            &client_info.user_agent,
+            self.config.websocket_close_timeout,
+        );
         let (timer_tx, timer_rx) = mpsc::channel::<TimerId>(16);
         let mut timers = TimerManager::new(timer_tx);
-        let secure_random = SecureRandom::new();
-        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            options,
-            secure_random.clone(),
-        ));
+        let mut ws =
+            SignalingWebSocket::new(WebSocketClientConnection::new(options, SecureRandom::new()));
         ws.connect()?;
         if flush_ws_output(&mut ws, &mut stream, &mut timers).await? {
             return Ok(websocket_closed_without_close_frame());
@@ -1126,7 +1144,14 @@ impl SoraConnection {
         // run_loop を抜けるすべての経路で WebSocket のクローズを通知するため、
         // run_loop が返った後に必ず通知する。
         let result = self
-            .run_loop(&mut *handler, &mut ws, stream, timers, timer_rx)
+            .run_loop(
+                &mut *handler,
+                &client_info,
+                &mut ws,
+                stream,
+                timers,
+                timer_rx,
+            )
             .await;
 
         // WebSocket の確立後に内部エラーなどで close handshake を通らずに run を抜けた場合も、
@@ -1144,6 +1169,7 @@ impl SoraConnection {
     async fn run_loop(
         mut self,
         handler: &mut dyn SoraConnectionEventHandler,
+        client_info: &ClientInfo,
         ws: &mut SignalingWebSocket<SecureRandom>,
         mut stream: ClientStream,
         mut timers: TimerManager,
@@ -1506,9 +1532,9 @@ impl SoraConnection {
                                 self.config.client_id.clone(),
                                 self.config.bundle_id.clone(),
                                 redirect,
-                                crate::version::get_sora_client_name(),
-                                crate::version::get_libwebrtc_name(),
-                                crate::version::get_environment_name(),
+                                client_info.sora_client.clone(),
+                                client_info.libwebrtc.clone(),
+                                client_info.environment.clone(),
                                 self.config.metadata.clone(),
                                 self.config.data_channel_signaling,
                                 self.config.ignore_disconnect_websocket,
@@ -1757,16 +1783,11 @@ impl SoraConnection {
                 .await?;
                 // リダイレクト先の URL を記録する
                 self.connected_signaling_url = Some(location);
-                let host_header =
-                    format_host_header(&new_target.host, new_target.port, new_target.tls);
-                let user_agent = self
-                    .config
-                    .user_agent
-                    .clone()
-                    .unwrap_or_else(crate::version::get_sora_client_name);
-                let options = ClientConnectionOptions::new(&host_header, &new_target.path)
-                    .ping_interval(10_000)
-                    .header("User-Agent", &user_agent);
+                let options = build_client_connection_options(
+                    &new_target,
+                    &client_info.user_agent,
+                    self.config.websocket_close_timeout,
+                );
                 let (new_timer_tx, new_timer_rx) = mpsc::channel::<TimerId>(16);
                 timers = TimerManager::new(new_timer_tx);
                 timer_rx = new_timer_rx;
@@ -3129,6 +3150,18 @@ fn format_host_header(host: &str, port: u16, tls: bool) -> String {
     } else {
         format!("{}:{}", host, port)
     }
+}
+
+fn build_client_connection_options(
+    target: &SignalingTarget,
+    user_agent: &str,
+    close_timeout: Duration,
+) -> ClientConnectionOptions {
+    let host_header = format_host_header(&target.host, target.port, target.tls);
+    ClientConnectionOptions::new(&host_header, &target.path)
+        .ping_interval(10_000)
+        .header("User-Agent", user_agent)
+        .close_timeout(u64::try_from(close_timeout.as_millis()).unwrap_or(u64::MAX))
 }
 
 struct SignalingTarget {
@@ -4689,6 +4722,7 @@ mod tests {
             .event_handler
             .take()
             .expect("event_handler が設定されていません");
+        let client_info = ClientInfo::new(&connection.config);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -4800,6 +4834,7 @@ mod tests {
         let result = connection
             .run_loop(
                 &mut *handler,
+                &client_info,
                 &mut client_ws,
                 client_stream,
                 timers,
