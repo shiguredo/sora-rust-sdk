@@ -22,9 +22,7 @@ const STATS_POLL_INTERVAL: Duration = Duration::from_millis(200);
 // 条件の再判定の間隔。stats と異なりネットワーク往復を伴わないため短くする。
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// `SoraTestConnection` が保持するイベントログの要素。
-///
-/// `SoraTestConnection` が保持するテスト用のイベント。
+/// `SoraTestConnection` が `on_*` コールバックの呼び出しを記録するイベント。
 #[derive(Debug)]
 pub enum SoraTestEvent {
     SignalingMessage {
@@ -515,6 +513,18 @@ impl SoraTestConnection {
             .count()
     }
 
+    /// `on_websocket_close` が通知された回数を返す。
+    pub async fn count_websocket_close(&mut self) -> usize {
+        self.count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+            .await
+    }
+
+    /// 述語を満たすイベントを待つ。
+    ///
+    /// 呼び出し時点までに受信済みのイベントを先に確認し、
+    /// 条件を満たすイベントが既にあれば新規の受信を待たずに完了する。
+    /// 条件を満たすイベントを受信できないまま待機が終了した場合は `Err` を返す。
+    /// 接続タスクがエラーで終了した場合は、そのエラーメッセージを `Err` に含める。
     pub async fn wait_for_event<P>(&mut self, predicate: P, timeout: Duration) -> Result<()>
     where
         P: Fn(&SoraTestEvent) -> bool,
@@ -551,6 +561,31 @@ impl SoraTestConnection {
                 return Ok(());
             }
         }
+    }
+
+    /// `on_websocket_close` が指定した条件を満たすまで待つ。
+    ///
+    /// 条件を満たすイベントを受信せずに待機が終了した場合は、`description` と待機エラーを
+    /// 含むメッセージで panic する。
+    pub async fn wait_for_websocket_close<P>(
+        &mut self,
+        description: &str,
+        predicate: P,
+        timeout: Duration,
+    ) where
+        P: Fn(&WebSocketCloseReason) -> bool,
+    {
+        self.wait_for_event(
+            |event| match event {
+                SoraTestEvent::WebsocketClose(reason) => predicate(reason),
+                _ => false,
+            },
+            timeout,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!("on_websocket_close が {description} で通知されませんでした: {error}")
+        });
     }
 
     pub async fn wait_for_notify<P>(&mut self, predicate: P, timeout: Duration) -> Result<()>
@@ -724,6 +759,24 @@ impl SoraTestConnection {
             timeout,
         )
         .await
+    }
+
+    /// DataChannel シグナリングで使用する 5 つの DataChannel がすべて open になるまで待つ。
+    ///
+    /// `signaling`、`stats`、`notify`、`push`、`rpc` の順に各ラベルの open を待つ。
+    /// 各ラベルの待機には個別に `timeout` を適用する。
+    /// open が観測できないラベルがある場合は、そのラベルと待機エラーを含む `Err` を返す。
+    pub async fn wait_for_all_data_channel_labels_open(&mut self, timeout: Duration) -> Result<()> {
+        for label in ["signaling", "stats", "notify", "push", "rpc"] {
+            self.wait_for_data_channel_open(|actual| actual == label, timeout)
+                .await
+                .map_err(|error| {
+                    io::Error::other(format!(
+                        "DataChannel '{label}' の open が観測されませんでした: {error}"
+                    ))
+                })?;
+        }
+        Ok(())
     }
 
     pub async fn count_data_channel_open<P>(&mut self, predicate: P) -> usize

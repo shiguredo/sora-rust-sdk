@@ -2,47 +2,15 @@ use std::time::Duration;
 
 use e2e_tests::{
     SoraTestConnection, build_metadata_with_access_token,
-    build_recvonly_data_channel_signaling_connection, generate_channel_id, load_env, secret_key,
-    signaling_urls,
+    build_recvonly_data_channel_signaling_connection, generate_channel_id, is_disconnect_message,
+    load_env, secret_key, signaling_urls,
 };
-use nojson::RawJson;
 use sora_sdk::{DisconnectReason, Role, SignalingDirection, SignalingType, SoraConnectionContext};
 
 // disconnect_wait_timeout は実到達検証の close 待機窓 (1 秒差) を広く取るため 10 秒にする。
 // 通常系はサーバーが速やかにチャネルを閉じるため実行時間には影響しない。
 const DISCONNECT_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const WEBSOCKET_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// クライアントが送信する disconnect メッセージかどうかを判定する。
-///
-/// Sora クライアント要求仕様の SignalingDisconnectMessage に基づき、
-/// type が "disconnect" で reason が "NO-ERROR" の場合に true を返す。
-fn is_disconnect_message(text: &str) -> bool {
-    let Ok(json) = RawJson::parse(text) else {
-        return false;
-    };
-    let value = json.value();
-    let message_type: String = match value
-        .to_member("type")
-        .and_then(|v| v.required())
-        .and_then(|v| v.try_into())
-    {
-        Ok(message_type) => message_type,
-        Err(_) => return false,
-    };
-    if message_type != "disconnect" {
-        return false;
-    }
-    let reason: String = match value
-        .to_member("reason")
-        .and_then(|v| v.required())
-        .and_then(|v| v.try_into())
-    {
-        Ok(reason) => reason,
-        Err(_) => return false,
-    };
-    reason == "NO-ERROR"
-}
 
 /// `disconnect()` を呼んだとき、signaling DataChannel 経由で disconnect メッセージが送信されることを確認する。
 #[tokio::test]
@@ -66,12 +34,10 @@ async fn test_disconnect_message_is_sent_via_datachannel() {
         .await
         .expect("switched 通知の受信がタイムアウトしました");
 
-    for label in ["signaling", "stats", "notify", "push", "rpc"] {
-        connection
-            .wait_for_data_channel_open(|l| l == label, Duration::from_secs(15))
-            .await
-            .unwrap_or_else(|_| panic!("DataChannel '{label}' の open が観測されませんでした"));
-    }
+    connection
+        .wait_for_all_data_channel_labels_open(Duration::from_secs(15))
+        .await
+        .unwrap_or_else(|error| panic!("全 DataChannel の open の待機に失敗しました: {error}"));
 
     // disconnect() を呼ぶと signaling DataChannel 経由で disconnect メッセージが送信される。
     connection

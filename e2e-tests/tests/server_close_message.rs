@@ -6,7 +6,7 @@ use e2e_tests::{
     disconnect_channel, generate_channel_id, load_env, signaling_urls,
 };
 use nojson::RawJson;
-use sora_sdk::{DisconnectReason, SignalingDirection, SignalingType};
+use sora_sdk::{DisconnectReason, SignalingDirection, SignalingType, WebSocketCloseReason};
 
 // run task の終了待機はこの値 + websocket_close_timeout + 1 秒で判定する。
 // Sora 側から DataChannel が閉じられるのに十分な時間を確保する。
@@ -95,23 +95,6 @@ async fn assert_close_message_notified_once(connection: &mut SoraTestConnection)
     );
 }
 
-/// server Close の処理で on_websocket_close が追加通知されないことを確認する。
-///
-/// Sora は DisconnectChannel による切断時に WebSocket Close フレームを送信し、
-/// SDK 側も WebSocket を閉じた時点で通知するため、on_websocket_close は
-/// WebSocket の終了時に 1 回だけ通知される。
-/// server Close メッセージ (DataChannel) の処理では通知されないことを、
-/// run 終了後の合計回数が 1 回であることで確認する。
-async fn assert_websocket_close_not_duplicated(connection: &mut SoraTestConnection) {
-    let count = connection
-        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
-        .await;
-    assert_eq!(
-        count, 1,
-        "on_websocket_close は 1 回だけ通知される必要があります: {count} 回"
-    );
-}
-
 /// Close 受信前に open を観測した各 DataChannel label について、
 /// on_data_channel_close が重複・欠落なく 1 回だけ呼ばれることを確認する。
 async fn assert_data_channel_close_notified_exactly_once(connection: &mut SoraTestConnection) {
@@ -168,17 +151,15 @@ async fn server_close_message_terminates_run_while_websocket_connected() {
         .expect("switched 通知の受信がタイムアウトしました");
 
     // signaling DataChannel の open を待つ。
-    // 全 DataChannel オープンから SDK の WS_DISCONNECT_DELAY (10 秒) が経過する前に
-    // API を実行するため、まず最小限の signaling チャネルの open を確認する。
+    // SDK は全 DataChannel オープンから 10 秒後に WebSocket を自分から閉じる。
+    // それまでに API を実行するため、まず最小限の signaling チャネルの open を確認する。
     connection
         .wait_for_data_channel_open(|label| label == "signaling", Duration::from_secs(15))
         .await
         .expect("signaling DataChannel の open が観測されませんでした");
 
     // API request 開始前に on_websocket_close が未通知であることを確認する。
-    let websocket_close_count_before_api = connection
-        .count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
-        .await;
+    let websocket_close_count_before_api = connection.count_websocket_close().await;
     assert_eq!(
         websocket_close_count_before_api, 0,
         "API request 開始前に on_websocket_close が通知されていてはいけません"
@@ -207,10 +188,29 @@ async fn server_close_message_terminates_run_while_websocket_connected() {
         },
         "server Close の理由は close メッセージが通知した code と reason になる必要があります"
     );
-
-    // Sora は切断時に WebSocket Close フレームを送信するため、on_websocket_close は
-    // その時点で 1 回通知される。server Close メッセージの処理で追加通知されない。
-    assert_websocket_close_not_duplicated(&mut connection).await;
+    // Sora は DisconnectChannel API による切断時に Close フレーム
+    // (code 1000, reason "DISCONNECTED-API") を送信する。
+    // on_websocket_close はその Close フレームの内容で 1 回だけ通知される。
+    connection
+        .wait_for_websocket_close(
+            "CloseFrame { code: Some(1000), reason: \"DISCONNECTED-API\" }",
+            |reason| {
+                matches!(
+                    reason,
+                    WebSocketCloseReason::CloseFrame {
+                        code: Some(1000),
+                        reason: actual,
+                    } if actual == "DISCONNECTED-API"
+                )
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    let websocket_close_count = connection.count_websocket_close().await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "server Close で on_websocket_close は 1 回だけ通知される必要があります"
+    );
 
     assert_data_channel_close_notified_exactly_once(&mut connection).await;
 }
@@ -242,15 +242,14 @@ async fn server_close_message_terminates_run_after_websocket_closed() {
         .expect("switched 通知の受信がタイムアウトしました");
 
     // SDK が WebSocket を自分から閉じるまで待つ。
-    // 全 DataChannel オープンから WS_DISCONNECT_DELAY (10 秒) 後に決定的に閉じるため、
-    // 余裕を見て 20 秒で待つ。
+    // 全 DataChannel オープンから 10 秒後に閉じるため、余裕を見て 20 秒で待つ。
     connection
-        .wait_for_event(
-            |event| matches!(event, SoraTestEvent::WebsocketClose(_)),
+        .wait_for_websocket_close(
+            "switched 後の自己クローズの SelfClosed",
+            |reason| matches!(reason, WebSocketCloseReason::SelfClosed),
             Duration::from_secs(20),
         )
-        .await
-        .expect("WebSocket Close コールバックが届きませんでした");
+        .await;
 
     // クライアントから disconnect() は呼ばず、DisconnectChannel API で Sora 側から切断する。
     disconnect_channel(&api_url, &channel_id)
@@ -277,7 +276,11 @@ async fn server_close_message_terminates_run_after_websocket_closed() {
 
     // SDK が自分で WebSocket を閉じた時点で on_websocket_close は 1 回通知される。
     // server Close メッセージの処理で追加通知されない。
-    assert_websocket_close_not_duplicated(&mut connection).await;
+    let websocket_close_count = connection.count_websocket_close().await;
+    assert_eq!(
+        websocket_close_count, 1,
+        "WebSocket 切断後の server Close で on_websocket_close は 1 回だけ通知される必要があります"
+    );
 
     assert_data_channel_close_notified_exactly_once(&mut connection).await;
 }
