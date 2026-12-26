@@ -199,6 +199,17 @@ WebSocket TLS は PEM、TURN-TLS は DER である点に注意。
 
 `run()` が `Err` で終了した場合と、`run()` の future を破棄または abort した場合は、切断理由を取得できない。
 
+#### WebSocket クローズ通知
+
+`on_websocket_close` は WebSocket 接続の確立後、その接続が閉じるまでに必ず 1 回呼ばれる。引数にはクローズの契機と詳細を表す `WebSocketCloseReason` が渡される。variant ごとの詳細は `WebSocketCloseReason` と `SoraConnectionEventHandler::on_websocket_close` の rustdoc を参照する。
+
+| variant | 内容 |
+|---------|------|
+| `CloseFrame { code, reason }` | Sora サーバーから Close フレームを受信した |
+| `SelfClosed` | リダイレクトまたは DataChannel シグナリングへの切替で SDK が WebSocket を閉じ、close handshake が完了した |
+| `Error(error)` | WebSocket のクローズ処理でエラーが発生した |
+| `Aborted` | 接続全体の終了に伴い、WebSocket を閉じる前に `run` が終了した |
+
 ## 接続設定の型
 
 ### Role
@@ -645,7 +656,7 @@ if let Some(url) = handle.selected_signaling_url().await? {
 - **コンテキスト生成は重い**: `SoraConnectionContext::new()` は内部スレッドを 2 本起動するため、プロセスあたり 1 つに集約し `Arc` で共有する。
 - **`connection.run()` はブロッキング**: 別タスクで実行し、外部制御は `SoraConnectionHandle` (Clone) を介する。
 - **接続終了の理由は `run()` の戻り値**: `on_websocket_close` は WebSocket レベルの切断だけを通知するため、接続全体の終了理由としては使えない。
-- **`on_websocket_close` は WebSocket ごとに 1 回**: WebSocket が確立した後に閉じると必ず 1 回呼ばれる。引数には `WebSocketCloseReason` が渡され、SDK が自発的に閉じて close handshake が完了した場合は `SelfClosed`、SDK が閉じ始めていない状態で相手から Close フレームを受信した場合は `CloseFrame { code, reason }`、クローズ処理でエラーが発生した場合は `Error(error)`、接続全体の終了に伴い WebSocket を閉じる前に `run` が終了した場合は `Aborted` になる。`Error(error)` は Close フレームを受信せずに接続が閉じた場合は `Error::WebSocketEof`、接続の読み書きや WebSocket のフレーム処理でエラーが発生した場合はそのエラー、close handshake がタイムアウトした場合は `Error::WebSocketCloseTimeout` を保持する。`run` がエラーで終了した場合の詳細は `run` の戻り値で取得する。
+- **`on_websocket_close` は WebSocket ごとに 1 回**: WebSocket が確立した後に閉じると必ず 1 回呼ばれる。引数と variant ごとの詳細は `WebSocketCloseReason` の rustdoc を参照する。
 - **コールバックを長時間ブロックしない**: 内部タスクから呼ばれるため、重い処理は自分の async タスクへ転送する。
 - **HTTP プロキシは `http://` のみ**: `https://` プロキシ、パス、クエリ、userinfo はサポート外。
 - **TLS 設定の単位の違い**: WebSocket TLS の証明書は PEM、TURN-TLS の CA 証明書は DER。

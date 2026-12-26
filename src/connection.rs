@@ -1747,8 +1747,7 @@ impl SoraConnection {
                     }
                 }
 
-                // 古い WebSocket を閉じて close handshake の完了を待ってから、
-                // 新しい WebSocket に接続する。
+                // 古い WebSocket の close 処理が終わってから新しい WebSocket に接続する。
                 close_websocket_locally(
                     ws,
                     &mut stream,

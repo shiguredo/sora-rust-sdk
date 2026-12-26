@@ -20,15 +20,12 @@ pub enum WebSocketCloseReason {
         /// 受信した Close フレームの reason。
         reason: String,
     },
-    /// SDK が自発的に WebSocket を閉じ、close handshake が完了した。
-    ///
-    /// C++ SDK の `OnWsClose` では `1000` と `"SELF-CLOSED"` を渡す場合に相当する。
+    /// リダイレクトまたは DataChannel シグナリングへの切替で SDK が WebSocket を閉じ、
+    /// close handshake が完了した。
     SelfClosed,
     /// WebSocket のクローズ処理でエラーが発生した。
     ///
-    /// Close フレームを受信せずに接続が閉じた場合は [Error::WebSocketEof]、
-    /// close handshake がタイムアウトした場合は [Error::WebSocketCloseTimeout]、
-    /// 接続の読み書きや WebSocket のフレーム処理でエラーが発生した場合はそのエラーを保持する。
+    /// クローズ処理中に発生したエラーを保持する。
     Error(Error),
     /// 接続全体の終了に伴い、WebSocket を閉じる前に `run` が終了した。
     ///
