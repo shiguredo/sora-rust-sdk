@@ -29,8 +29,8 @@ use shiguredo_webrtc::{
     SetRemoteDescriptionObserverHandler, SignalingState, StringVector, TlsCertPolicy, VideoTrack,
 };
 use shiguredo_websocket::{
-    ClientConnectionOptions, CloseCode, ConnectionEvent, ConnectionOutput, ConnectionState,
-    RandomSource, TimerId, Timestamp, WebSocketClientConnection,
+    ClientConnectionOptions, ConnectionEvent, ConnectionOutput, ConnectionState, RandomSource,
+    TimerId, Timestamp, WebSocketClientConnection,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -1515,11 +1515,10 @@ impl SoraConnection {
                 }
             }
 
-            // WebSocket を切り離している間は、WebSocket のソケットが死んでいるか
-            // ws 層が failed 状態で、残留イベントの処理は無意味である。
-            // 特にプロトコルエラー吸収時は close_internal で state が Closing に
-            // 遷移済みのため、残留 Offer/ReOffer イベントを処理すると send_text の
-            // check_connected() が失敗して run() が Err を返してしまう。
+            // WebSocket を切り離している間は、ソケットが切断済みか close 処理が
+            // 進行中で、残留イベントの処理は無意味である。
+            // 特に close 処理が進行中の WebSocket で残留する Offer/ReOffer イベントを
+            // 処理すると、WebSocket への送信が失敗して run() が Err を返す。
             // そのため切り離し中は ws のイベント処理を丸ごとスキップする。
             if !ws.is_detached() {
                 while let Some(event) = ws.poll_event() {
@@ -1910,9 +1909,9 @@ impl SoraConnection {
             notify_close_for_remaining(&mut *handler, &mut opened_data_channels);
         }
 
-        // WebSocket を切り離している場合はソケットが死んでいるか ws 層が failed 状態で、
+        // WebSocket を切り離している場合はソケットが切断済みか close 処理が進行中で、
         // 正常な close handshake が成立しない。この状態で close handshake を実行すると
-        // 死んだソケットへの I/O が失敗し、ユーザー主導の正常切断にもかかわらず
+        // ソケットへの I/O が失敗し、ユーザー主導の正常切断にもかかわらず
         // run() が Err を返してしまうため、close handshake をスキップする。
         if !ws.is_detached() {
             // close handshake 中の I/O エラーを吸収する条件を渡す。
@@ -3970,21 +3969,19 @@ async fn close_websocket_handshake<R: RandomSource>(
     handler: &mut dyn SoraConnectionEventHandler,
     options: CloseWebSocketHandshakeOptions,
 ) -> Result<()> {
-    match ws.state() {
-        ConnectionState::Connected => {
-            if let Err(e) = ws.close(CloseCode::NORMAL, "shutdown") {
-                if options.absorb_errors {
-                    rtc_log_warning!("WebSocket close handshake failed: {}", e);
-                    ws.finish(handler, WebSocketCloseReason::Error(e));
-                    return Ok(());
-                }
-                return Err(e);
-            }
-        }
-        ConnectionState::Closing => {}
-        _ => {
+    match ws.start_shutdown_close() {
+        Ok(true) => {}
+        Ok(false) => {
             ws.finish(handler, WebSocketCloseReason::Error(Error::WebSocketEof));
             return Ok(());
+        }
+        Err(e) => {
+            if options.absorb_errors {
+                rtc_log_warning!("WebSocket close handshake failed: {}", e);
+                ws.finish(handler, WebSocketCloseReason::Error(e));
+                return Ok(());
+            }
+            return Err(e);
         }
     }
     match wait_websocket_close(ws, stream, timers, handler, options.timeout).await {
@@ -4016,7 +4013,7 @@ async fn close_websocket_handshake<R: RandomSource>(
 mod tests {
     use super::*;
     use shiguredo_webrtc::{IceCandidate, MediaType, RtpTransceiverDirection, RtpTransceiverInit};
-    use shiguredo_websocket::{ServerConnectionOptions, WebSocketServerConnection};
+    use shiguredo_websocket::{CloseCode, ServerConnectionOptions, WebSocketServerConnection};
 
     fn proxy_info_with_url(url: String) -> ProxyInfo {
         ProxyInfo {

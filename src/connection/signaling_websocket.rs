@@ -29,7 +29,7 @@ enum WebSocketLifecycle {
     LocalClosing,
     /// WebSocket のクローズを通知済み。
     Notified,
-    /// WebSocket のクローズを通知済みで、run ループが WebSocket を切り離している。
+    /// WebSocket のクローズを通知済みで、切り離された状態。
     Detached,
 }
 
@@ -59,7 +59,7 @@ impl<R: RandomSource> SignalingWebSocket<R> {
         self.connection.state() == ConnectionState::Connected
     }
 
-    /// run ループが WebSocket を切り離して扱っているかどうかを返す。
+    /// WebSocket が切り離されているかどうかを返す。
     pub(super) fn is_detached(&self) -> bool {
         self.lifecycle == WebSocketLifecycle::Detached
     }
@@ -90,7 +90,7 @@ impl<R: RandomSource> SignalingWebSocket<R> {
     }
 
     /// Close フレームを送信する。
-    pub(super) fn close(&mut self, code: CloseCode, reason: &str) -> Result<()> {
+    fn close(&mut self, code: CloseCode, reason: &str) -> Result<()> {
         self.connection.close(code, reason)?;
         Ok(())
     }
@@ -128,6 +128,10 @@ impl<R: RandomSource> SignalingWebSocket<R> {
     }
 
     /// 受信した Close フレームを記録し、必要ならクローズを通知する。
+    ///
+    /// 確立済みで未通知の場合はクローズを通知する。`start_local_close` でクローズを開始済みなら
+    /// [WebSocketCloseReason::SelfClosed]、それ以外なら [WebSocketCloseReason::CloseFrame] を
+    /// 通知する。
     pub(super) fn handle_close_frame(
         &mut self,
         handler: &mut dyn SoraConnectionEventHandler,
@@ -153,26 +157,27 @@ impl<R: RandomSource> SignalingWebSocket<R> {
         self.close_frame.take()
     }
 
-    /// WebSocket を自発的に閉じ始める。
+    /// WebSocket のローカルクローズを開始する。
     ///
-    /// `Connected` なら Close フレームを送信して `true` を返す。`Closing` なら
-    /// Close フレームを再送せず `true` を返す。それ以外の状態では、確立済みで
-    /// 未通知なら [Error::WebSocketEof] を通知して `false` を返す。
+    /// クローズ処理を開始した、または開始済みの場合は `true` を返す。
+    /// クローズ処理を開始しなかった場合は `false` を返す。
+    /// close の開始に失敗した場合は `Err` を返す。
     pub(super) fn start_local_close(
         &mut self,
         handler: &mut dyn SoraConnectionEventHandler,
         close_reason: &str,
     ) -> Result<bool> {
-        if matches!(
-            self.lifecycle,
-            WebSocketLifecycle::Notified | WebSocketLifecycle::Detached
-        ) {
-            return Ok(false);
+        match self.lifecycle {
+            WebSocketLifecycle::Established => {}
+            WebSocketLifecycle::LocalClosing => return Ok(true),
+            WebSocketLifecycle::Connecting
+            | WebSocketLifecycle::Notified
+            | WebSocketLifecycle::Detached => return Ok(false),
         }
         match self.connection.state() {
             ConnectionState::Connected => {
-                self.lifecycle = WebSocketLifecycle::LocalClosing;
                 self.close(CloseCode::NORMAL, close_reason)?;
+                self.lifecycle = WebSocketLifecycle::LocalClosing;
                 Ok(true)
             }
             ConnectionState::Closing => {
@@ -186,7 +191,30 @@ impl<R: RandomSource> SignalingWebSocket<R> {
         }
     }
 
-    /// WebSocket を run ループから切り離す。
+    /// 終了用の close handshake を開始する。
+    ///
+    /// close handshake を開始した、または開始済みの場合は `true` を返す。
+    /// close handshake を開始しなかった場合は `false` を返す。
+    /// close handshake の開始に失敗した場合は `Err` を返す。
+    pub(super) fn start_shutdown_close(&mut self) -> Result<bool> {
+        match self.lifecycle {
+            WebSocketLifecycle::Established => {}
+            WebSocketLifecycle::LocalClosing => return Ok(true),
+            WebSocketLifecycle::Connecting
+            | WebSocketLifecycle::Notified
+            | WebSocketLifecycle::Detached => return Ok(false),
+        }
+        match self.connection.state() {
+            ConnectionState::Connected => {
+                self.close(CloseCode::NORMAL, "shutdown")?;
+                Ok(true)
+            }
+            ConnectionState::Closing => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    /// WebSocket を切り離す。
     ///
     /// 確立済みでまだ通知していない場合は、Close フレームを受信しなかったものとして
     /// 指定した理由で通知する。
