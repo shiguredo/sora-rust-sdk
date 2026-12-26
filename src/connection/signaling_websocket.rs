@@ -318,7 +318,7 @@ mod tests {
             "Close フレームは通知済みでも最新の値で保持する"
         );
 
-        // redirect で新しい WebSocket に切り替わった場合を表す。
+        // 通知状態を引き継がない新しい WebSocket インスタンスを作る。
         let mut next_ws = SignalingWebSocket::new(WebSocketClientConnection::new(
             ClientConnectionOptions::new("127.0.0.1", "/signaling"),
             SecureRandom::new(),
@@ -346,34 +346,70 @@ mod tests {
         );
     }
 
-    /// SDK が閉じ始めた WebSocket が相手の Close フレームを受信して完了した場合は、
-    /// CloseFrame ではなく SelfClosed が通知されることを確認する。
+    /// 確立前・通知済み・切り離し済みの WebSocket では close を開始しないことを確認する。
     #[test]
-    fn local_close_completion_notifies_self_closed() {
+    fn close_start_is_noop_outside_established_lifecycle() {
         let mut handler = RecordingHandler::default();
+
+        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
+            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
+            SecureRandom::new(),
+        ));
+        assert!(
+            !ws.start_local_close(&mut handler, "test")
+                .expect("ローカルクローズの開始に失敗しました")
+        );
+        assert!(
+            !ws.start_shutdown_close()
+                .expect("shutdown close の開始に失敗しました")
+        );
+        assert!(
+            handler.websocket_close_events.is_empty(),
+            "確立前は on_websocket_close を通知しない"
+        );
+
         let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
             ClientConnectionOptions::new("127.0.0.1", "/signaling"),
             SecureRandom::new(),
         ));
         ws.mark_connected();
-        ws.lifecycle = WebSocketLifecycle::LocalClosing;
-        ws.handle_close_frame(&mut handler, Some(1000), String::new());
+        ws.handle_close_frame(&mut handler, Some(1000), "SELF-CLOSED".to_string());
+        assert!(
+            !ws.start_local_close(&mut handler, "test")
+                .expect("ローカルクローズの開始に失敗しました")
+        );
+        assert!(
+            !ws.start_shutdown_close()
+                .expect("shutdown close の開始に失敗しました")
+        );
         assert_eq!(
             handler.websocket_close_events.len(),
             1,
-            "close handshake の完了時は SelfClosed を通知する"
+            "通知済みの WebSocket では on_websocket_close を再度呼ばない"
+        );
+
+        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
+            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
+            SecureRandom::new(),
+        ));
+        ws.mark_connected();
+        ws.detach(
+            &mut handler,
+            WebSocketCloseReason::Error(Error::WebSocketEof),
+        );
+        let close_count = handler.websocket_close_events.len();
+        assert!(
+            !ws.start_local_close(&mut handler, "test")
+                .expect("ローカルクローズの開始に失敗しました")
         );
         assert!(
-            matches!(
-                &handler.websocket_close_events[0],
-                WebSocketCloseReason::SelfClosed
-            ),
-            "close handshake の完了通知は SelfClosed である必要があります"
+            !ws.start_shutdown_close()
+                .expect("shutdown close の開始に失敗しました")
         );
         assert_eq!(
-            ws.take_close_frame(),
-            Some((Some(1000), String::new())),
-            "受信した Close フレームは切断理由用に保持する"
+            handler.websocket_close_events.len(),
+            close_count,
+            "切り離し済みの WebSocket では on_websocket_close を再度呼ばない"
         );
     }
 
