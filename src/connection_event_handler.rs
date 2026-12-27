@@ -9,7 +9,7 @@ use crate::types::{JsonString, SignalingDirection, SignalingType};
 
 /// WebSocket が閉じた契機。
 ///
-/// [SoraConnectionEventHandler::on_websocket_close] の引数として渡される。
+/// [SoraConnectionEventHandler::on_websocket_close] の `reason` 引数として渡される。
 /// クローズの原因と、原因から得られる詳細を表す。
 #[derive(Debug)]
 pub enum WebSocketCloseReason {
@@ -116,7 +116,9 @@ pub trait SoraConnectionEventHandler: Send {
 
     /// WebSocket 接続が確立した後にクローズされたときに呼ばれる。
     ///
-    /// 引数にはクローズの契機と詳細が [WebSocketCloseReason] として渡される。
+    /// `url` にはクローズした WebSocket が接続していたシグナリング URL が渡される。
+    /// クエリパラメータを含む URL が渡される場合がある。
+    /// `reason` にはクローズの契機と詳細が [WebSocketCloseReason] として渡される。
     ///
     /// 1 つの WebSocket 接続について、確立後は必ず 1 回呼ばれる。
     /// 複数の契機が重なった場合は、最初の契機で 1 回だけ呼ばれる。
@@ -130,7 +132,7 @@ pub trait SoraConnectionEventHandler: Send {
     ///
     /// 接続終了の理由は [SoraConnection::run](crate::SoraConnection::run) の
     /// 戻り値で受け取ること。このコールバックは WebSocket レベルの切断だけを通知する。
-    fn on_websocket_close(&mut self, _reason: WebSocketCloseReason) {}
+    fn on_websocket_close(&mut self, _url: &str, _reason: WebSocketCloseReason) {}
 
     /// `#` プレフィックス付きのユーザー定義 DataChannel ラベル経由で
     /// メッセージを受信したときに呼ばれる。

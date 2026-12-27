@@ -242,7 +242,7 @@ impl SoraConnectionEventHandler for MyEventHandler {
     fn on_track(&mut self, transceiver: RtpTransceiver) { /* トラック追加時 */ }
     fn on_remove_track(&mut self, receiver: RtpReceiver) { /* トラック削除時 */ }
     fn on_switched(&mut self, message: &JsonString) { /* switched メッセージ受信時 */ }
-    fn on_websocket_close(&mut self, reason: WebSocketCloseReason) { /* WebSocket クローズ時 */ }
+    fn on_websocket_close(&mut self, url: &str, reason: WebSocketCloseReason) { /* WebSocket クローズ時 */ }
     fn on_message(&mut self, label: &str, data: &[u8]) { /* メッセージ受信時 */ }
     fn on_data_channel(&mut self, label: &str) { /* DataChannel 作成時 */ }
     fn on_data_channel_open(&mut self, label: &str) { /* DataChannel オープン時 */ }
@@ -330,7 +330,9 @@ let connected = handle.connected_signaling_url().await?;
 
 ### WebSocket クローズ通知
 
-`SoraConnectionEventHandler::on_websocket_close` は、WebSocket 接続が確立した後にクローズされたときに呼ばれます。1 つの WebSocket 接続について、確立後は必ず 1 回呼ばれます。引数にはクローズの契機と詳細を表す `WebSocketCloseReason` が渡されます。
+`SoraConnectionEventHandler::on_websocket_close` は、WebSocket 接続が確立した後にクローズされたときに呼ばれます。1 つの WebSocket 接続について、確立後は必ず 1 回呼ばれます。引数には、クローズした WebSocket が接続していたシグナリング URL と、クローズの契機と詳細を表す `WebSocketCloseReason` が渡されます。URL は接続時に使用した値で、クエリパラメータを含む場合があります。
+
+リダイレクトでは新しい WebSocket 接続が作られるため、1 回の `run()` で複数回呼ばれることがあります。コールバックの URL は、その通知時点の WebSocket が接続していた URL を表します。
 
 | variant | 内容 |
 |---------|------|

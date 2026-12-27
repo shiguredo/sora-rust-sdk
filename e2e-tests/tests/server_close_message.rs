@@ -158,6 +158,13 @@ async fn server_close_message_terminates_run_while_websocket_connected() {
         .await
         .expect("signaling DataChannel の open が観測されませんでした");
 
+    // 現在の WebSocket の接続先 URL を取得する。
+    let websocket_url = connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
+
     // API request 開始前に、現在の WebSocket で on_websocket_close が
     // 通知されていないことを確認する。
     assert_eq!(
@@ -195,27 +202,29 @@ async fn server_close_message_terminates_run_while_websocket_connected() {
     connection
         .wait_for_websocket_close(
             "CloseFrame { code: Some(1000), reason: \"DISCONNECTED-API\" }",
-            |reason| {
-                matches!(
+            |url, reason| {
+                url == websocket_url.as_str()
+                    && matches!(
+                        reason,
+                        WebSocketCloseReason::CloseFrame {
+                            code: Some(1000),
+                            reason: actual,
+                        } if actual == "DISCONNECTED-API"
+                    )
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    let close_frame_count = connection
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str()
+                && matches!(
                     reason,
                     WebSocketCloseReason::CloseFrame {
                         code: Some(1000),
                         reason: actual,
                     } if actual == "DISCONNECTED-API"
                 )
-            },
-            Duration::from_secs(10),
-        )
-        .await;
-    let close_frame_count = connection
-        .count_websocket_close_matching(|reason| {
-            matches!(
-                reason,
-                WebSocketCloseReason::CloseFrame {
-                    code: Some(1000),
-                    reason: actual,
-                } if actual == "DISCONNECTED-API"
-            )
         })
         .await;
     assert_eq!(
@@ -263,9 +272,17 @@ async fn server_close_message_terminates_run_after_websocket_closed() {
     // 全 DataChannel オープンから 10 秒後に閉じるため、余裕を見て 20 秒で待つ。
     // redirect で旧 WebSocket が閉じた場合の通知は、新しい WebSocket の
     // switched より前に済んでいる。
+    // 現在の WebSocket の接続先 URL を取得する。
+    let websocket_url = connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
     let websocket_close_count_before = connection.count_websocket_close().await;
     let self_closed_count_before = connection
-        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str() && matches!(reason, WebSocketCloseReason::SelfClosed)
+        })
         .await;
     connection
         .wait_for_websocket_close_count(websocket_close_count_before + 1, Duration::from_secs(20))
@@ -277,7 +294,9 @@ async fn server_close_message_terminates_run_after_websocket_closed() {
         "switched 後に通知された on_websocket_close は 1 回だけである必要があります"
     );
     let self_closed_count_after = connection
-        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str() && matches!(reason, WebSocketCloseReason::SelfClosed)
+        })
         .await;
     assert_eq!(
         self_closed_count_after,

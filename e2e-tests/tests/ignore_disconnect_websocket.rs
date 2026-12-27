@@ -32,9 +32,17 @@ async fn test_recvonly_ignore_disconnect_websocket_keeps_signaling() {
     // 全 DataChannel オープン + 10 秒 + 余裕を見て 60 秒。
     // redirect で旧 WebSocket が閉じた場合の通知は、新しい WebSocket の
     // switched より前に済んでいる。
+    // 現在の WebSocket の接続先 URL を取得する。
+    let websocket_url = connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
     let websocket_close_count_before = connection.count_websocket_close().await;
     let self_closed_count_before = connection
-        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str() && matches!(reason, WebSocketCloseReason::SelfClosed)
+        })
         .await;
     connection
         .wait_for_websocket_close_count(websocket_close_count_before + 1, Duration::from_secs(60))
@@ -46,7 +54,9 @@ async fn test_recvonly_ignore_disconnect_websocket_keeps_signaling() {
         "switched 後に通知された on_websocket_close は 1 回だけである必要があります"
     );
     let self_closed_count_after = connection
-        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str() && matches!(reason, WebSocketCloseReason::SelfClosed)
+        })
         .await;
     assert_eq!(
         self_closed_count_after,

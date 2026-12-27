@@ -60,7 +60,7 @@ Sora C++ SDK に対する Sora Rust SDK の実装状況をまとめる。
 | 接続状態の取得 | o | 一部実装 | 後述 |
 | Rpc 送信 | o | o | C++ SDK: Rpc (コールバック方式) / Rust SDK: send_rpc_request (async/await 方式) |
 | OnSignalingMessage コールバック | o | o | シグナリングメッセージ監視 (後述) |
-| OnWsClose コールバック | o | o | WebSocket クローズ時の通知 (確立後は 1 回、後述) |
+| OnWsClose コールバック | o | o | WebSocket クローズ時の通知 (確立後は 1 WebSocket につき 1 回、後述) |
 | OnDataChannel コールバック | o | o | C++ SDK は DataChannel の状態をまとめて通知 |
 | OnDataChannelOpen コールバック | - | o | Rust SDK は open を個別通知 |
 | OnDataChannelClose コールバック | - | o | Rust SDK は close を個別通知 |
@@ -105,12 +105,14 @@ C++ SDK の複数シグナリング URL に準拠した設計。
 
 Rust SDK の仕様は `WebSocketCloseReason` と `SoraConnectionEventHandler::on_websocket_close` の rustdoc を参照する。
 
+Rust SDK の `on_websocket_close` は、C++ SDK の `OnWsClose` と異なり、クローズした WebSocket の接続先 URL を引数として受け取る。リダイレクトでは同じ `run()` に複数の WebSocket が存在するため、URL は通知ごとにどの WebSocket のクローズかを識別するために使う。リダイレクトでは 1 回の `run()` で複数回呼ばれることがある。
+
 ### C++ SDK との比較
 
 | 項目 | C++ SDK | Rust SDK |
 |---|---|---|
 | コールバック名 | `OnWsClose` | `on_websocket_close` |
-| 引数 | close code (`int`) と reason (`std::string`) | `WebSocketCloseReason` |
+| 引数 | close code (`int`) と reason (`std::string`) | 接続先 URL (`&str`) と `WebSocketCloseReason` |
 | リダイレクトまたは DataChannel シグナリングへの切替で閉じた場合 | `1000` と `"SELF-CLOSED"` | `WebSocketCloseReason::SelfClosed` |
 | Close フレームを受信しない切断 (読み取りエラーや EOF) | `1005` と空文字列 (Boost.Beast の既定値) | `WebSocketCloseReason::Error(Error::WebSocketEof)` |
 | close handshake のタイムアウト | `4999` | `WebSocketCloseReason::Error(Error::WebSocketCloseTimeout)` |

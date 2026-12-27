@@ -146,11 +146,20 @@ async fn test_redirect() {
         "redirect で旧 WebSocket について on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
     let self_closed_count = second_connection
-        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .count_websocket_close_matching(|_url, reason| {
+            matches!(reason, WebSocketCloseReason::SelfClosed)
+        })
         .await;
     assert!(
         self_closed_count >= 1,
         "redirect で旧 WebSocket のクローズが SelfClosed として通知される必要があります"
+    );
+    let initial_url_close_count = second_connection
+        .count_websocket_close_matching(|url, _reason| url == urls[1].as_str())
+        .await;
+    assert_eq!(
+        initial_url_close_count, 1,
+        "redirect 前の WebSocket の通知には接続先 URL が渡される必要があります"
     );
 
     // redirect の受信ごとに、旧 WebSocket のクローズ通知が redirect: true の
@@ -184,7 +193,7 @@ async fn test_redirect() {
                 assert!(
                     events[redirect_index + 1..index]
                         .iter()
-                        .any(|event| matches!(event, SoraTestEvent::WebsocketClose(_))),
+                        .any(|event| matches!(event, SoraTestEvent::WebsocketClose { .. })),
                     "redirect: true の connect より前に旧 WebSocket のクローズ通知がありません"
                 );
                 redirect_connect_count += 1;
@@ -196,6 +205,13 @@ async fn test_redirect() {
         );
     }
 
+    // 最終的な WebSocket の接続先 URL を取得する。
+    let final_websocket_url = second_connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
+
     second_connection
         .disconnect_and_wait(Duration::from_secs(10))
         .await
@@ -206,27 +222,29 @@ async fn test_redirect() {
     second_connection
         .wait_for_websocket_close(
             "redirect 後の WebSocket の CloseFrame { code: Some(1000), reason: \"TYPE-DISCONNECT\" }",
-            |reason| {
-                matches!(
+            |url, reason| {
+                url == final_websocket_url.as_str()
+                    && matches!(
+                        reason,
+                        WebSocketCloseReason::CloseFrame {
+                            code: Some(1000),
+                            reason: actual,
+                        } if actual == "TYPE-DISCONNECT"
+                    )
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    let close_frame_count = second_connection
+        .count_websocket_close_matching(|url, reason| {
+            url == final_websocket_url.as_str()
+                && matches!(
                     reason,
                     WebSocketCloseReason::CloseFrame {
                         code: Some(1000),
                         reason: actual,
                     } if actual == "TYPE-DISCONNECT"
                 )
-            },
-            Duration::from_secs(10),
-        )
-        .await;
-    let close_frame_count = second_connection
-        .count_websocket_close_matching(|reason| {
-            matches!(
-                reason,
-                WebSocketCloseReason::CloseFrame {
-                    code: Some(1000),
-                    reason: actual,
-                } if actual == "TYPE-DISCONNECT"
-            )
         })
         .await;
     assert_eq!(

@@ -1,8 +1,8 @@
 //! `SoraConnection::run()` が返す `DisconnectReason` の E2E テスト。
 //!
 //! 実際の Sora に接続し、接続が終了したときの理由が `DisconnectReason` と一致することを確認する。
-//! あわせて、`on_websocket_close` が終了契機に応じた `WebSocketCloseReason` を
-//! 1 回だけ通知することも確認する。
+//! あわせて、`on_websocket_close` が接続先 URL と終了契機に応じた
+//! `WebSocketCloseReason` を WebSocket ごとに 1 回通知することも確認する。
 
 use std::time::Duration;
 
@@ -39,6 +39,13 @@ async fn disconnect_reason_is_client_disconnect() {
         .await
         .expect("接続に失敗しました");
 
+    // 切断する WebSocket の接続先 URL を取得する。
+    let websocket_url = connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
+
     // 接続の確立後にクライアントから切断する。
     connection
         .disconnect_and_wait(Duration::from_secs(10))
@@ -50,27 +57,29 @@ async fn disconnect_reason_is_client_disconnect() {
     connection
         .wait_for_websocket_close(
             "CloseFrame { code: Some(1000), reason: \"TYPE-DISCONNECT\" }",
-            |reason| {
-                matches!(
+            |url, reason| {
+                url == websocket_url.as_str()
+                    && matches!(
+                        reason,
+                        WebSocketCloseReason::CloseFrame {
+                            code: Some(1000),
+                            reason: actual,
+                        } if actual == "TYPE-DISCONNECT"
+                    )
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    let close_frame_count = connection
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str()
+                && matches!(
                     reason,
                     WebSocketCloseReason::CloseFrame {
                         code: Some(1000),
                         reason: actual,
                     } if actual == "TYPE-DISCONNECT"
                 )
-            },
-            Duration::from_secs(10),
-        )
-        .await;
-    let close_frame_count = connection
-        .count_websocket_close_matching(|reason| {
-            matches!(
-                reason,
-                WebSocketCloseReason::CloseFrame {
-                    code: Some(1000),
-                    reason: actual,
-                } if actual == "TYPE-DISCONNECT"
-            )
         })
         .await;
     assert_eq!(
@@ -107,9 +116,17 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling() {
     // switched 後に現在の WebSocket の SelfClosed が通知される。
     // redirect で旧 WebSocket が閉じた場合の通知は、新しい WebSocket の switched
     // より前に済んでいる。
+    // 現在の WebSocket の接続先 URL を取得する。
+    let websocket_url = connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
     let websocket_close_count_before = connection.count_websocket_close().await;
     let self_closed_count_before = connection
-        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str() && matches!(reason, WebSocketCloseReason::SelfClosed)
+        })
         .await;
     connection
         .wait_for_websocket_close_count(websocket_close_count_before + 1, Duration::from_secs(60))
@@ -121,7 +138,9 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling() {
         "switched 後に通知された on_websocket_close は 1 回だけである必要があります"
     );
     let self_closed_count_after = connection
-        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str() && matches!(reason, WebSocketCloseReason::SelfClosed)
+        })
         .await;
     assert_eq!(
         self_closed_count_after,
@@ -196,6 +215,13 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling_with_w
         "切断前に現在の WebSocket の on_websocket_close が通知されていてはいけません"
     );
 
+    // 接続中の WebSocket の接続先 URL を取得する。
+    let websocket_url = connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
+
     connection
         .disconnect()
         .await
@@ -228,27 +254,29 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling_with_w
     connection
         .wait_for_websocket_close(
             "CloseFrame { code: Some(1000), reason: \"TYPE-DISCONNECT\" }",
-            |reason| {
-                matches!(
+            |url, reason| {
+                url == websocket_url.as_str()
+                    && matches!(
+                        reason,
+                        WebSocketCloseReason::CloseFrame {
+                            code: Some(1000),
+                            reason: actual,
+                        } if actual == "TYPE-DISCONNECT"
+                    )
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    let close_frame_count = connection
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str()
+                && matches!(
                     reason,
                     WebSocketCloseReason::CloseFrame {
                         code: Some(1000),
                         reason: actual,
                     } if actual == "TYPE-DISCONNECT"
                 )
-            },
-            Duration::from_secs(10),
-        )
-        .await;
-    let close_frame_count = connection
-        .count_websocket_close_matching(|reason| {
-            matches!(
-                reason,
-                WebSocketCloseReason::CloseFrame {
-                    code: Some(1000),
-                    reason: actual,
-                } if actual == "TYPE-DISCONNECT"
-            )
         })
         .await;
     assert_eq!(
@@ -324,7 +352,7 @@ async fn disconnect_reason_is_signaling_error() {
     connection
         .wait_for_websocket_close(
             "CloseFrame { code: Some(4490), .. }",
-            |reason| {
+            |_url, reason| {
                 matches!(
                     reason,
                     WebSocketCloseReason::CloseFrame {
@@ -377,6 +405,13 @@ async fn disconnect_reason_is_websocket_closed_on_closed_without_close_frame() {
         .await
         .expect("接続に失敗しました");
 
+    // 切断する WebSocket の接続先 URL を取得する。
+    let websocket_url = connection
+        .connected_signaling_url()
+        .await
+        .expect("接続中のシグナリング URL の取得に失敗しました")
+        .expect("接続中のシグナリング URL がありません");
+
     // Close フレームを送らずに TCP を切断する。
     proxy.drop_connections();
 
@@ -397,10 +432,23 @@ async fn disconnect_reason_is_websocket_closed_on_closed_without_close_frame() {
     connection
         .wait_for_websocket_close(
             "Error(WebSocketEof)",
-            |reason| matches!(reason, WebSocketCloseReason::Error(Error::WebSocketEof)),
+            |url, reason| {
+                url == websocket_url.as_str()
+                    && matches!(reason, WebSocketCloseReason::Error(Error::WebSocketEof))
+            },
             Duration::from_secs(10),
         )
         .await;
+    let error_count = connection
+        .count_websocket_close_matching(|url, reason| {
+            url == websocket_url.as_str()
+                && matches!(reason, WebSocketCloseReason::Error(Error::WebSocketEof))
+        })
+        .await;
+    assert_eq!(
+        error_count, 1,
+        "Close フレームを伴わない WebSocket の切断で接続先 URL と Error(WebSocketEof) が 1 回通知される必要があります"
+    );
     let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(

@@ -13,6 +13,8 @@ use crate::error::{Error, Result};
 /// 1 つの WebSocket 接続について、確立後のクローズ通知が 1 回だけ行われるようにする。
 pub(super) struct SignalingWebSocket<R: RandomSource> {
     connection: WebSocketClientConnection<R>,
+    /// 接続先のシグナリング URL。
+    url: String,
     lifecycle: WebSocketLifecycle,
     /// 受信した Close フレームの code と reason。
     close_frame: Option<(Option<u16>, String)>,
@@ -34,10 +36,11 @@ enum WebSocketLifecycle {
 }
 
 impl<R: RandomSource> SignalingWebSocket<R> {
-    /// 指定した WebSocket 接続を包む。
-    pub(super) fn new(connection: WebSocketClientConnection<R>) -> Self {
+    /// 指定した WebSocket 接続と接続先 URL を包む。
+    pub(super) fn new(connection: WebSocketClientConnection<R>, url: String) -> Self {
         Self {
             connection,
+            url,
             lifecycle: WebSocketLifecycle::Connecting,
             close_frame: None,
         }
@@ -246,7 +249,7 @@ impl<R: RandomSource> SignalingWebSocket<R> {
             WebSocketLifecycle::Connecting => {}
             WebSocketLifecycle::Established | WebSocketLifecycle::LocalClosing => {
                 self.lifecycle = WebSocketLifecycle::Notified;
-                handler.on_websocket_close(reason);
+                handler.on_websocket_close(&self.url, reason);
             }
             WebSocketLifecycle::Notified | WebSocketLifecycle::Detached => {}
         }
@@ -261,13 +264,29 @@ mod tests {
         ClientConnectionOptions, ServerConnectionOptions, WebSocketServerConnection,
     };
 
+    const FIRST_WEBSOCKET_URL: &str = "wss://first.example.com/signaling";
+    const SECOND_WEBSOCKET_URL: &str = "wss://second.example.com/signaling";
+
+    /// テスト用の WebSocket を作る。
+    fn new_test_websocket(url: &str) -> SignalingWebSocket<SecureRandom> {
+        SignalingWebSocket::new(
+            WebSocketClientConnection::new(
+                ClientConnectionOptions::new("127.0.0.1", "/signaling"),
+                SecureRandom::new(),
+            ),
+            url.to_string(),
+        )
+    }
+
     #[derive(Default)]
     struct RecordingHandler {
         websocket_close_events: Vec<WebSocketCloseReason>,
+        websocket_close_urls: Vec<String>,
     }
 
     impl SoraConnectionEventHandler for RecordingHandler {
-        fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
+        fn on_websocket_close(&mut self, url: &str, reason: WebSocketCloseReason) {
+            self.websocket_close_urls.push(url.to_string());
             self.websocket_close_events.push(reason);
         }
     }
@@ -277,10 +296,7 @@ mod tests {
     #[test]
     fn signaling_websocket_notifies_close_once_per_connection() {
         let mut handler = RecordingHandler::default();
-        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
-            SecureRandom::new(),
-        ));
+        let mut ws = new_test_websocket(FIRST_WEBSOCKET_URL);
 
         // WebSocket の確立前は通知しない。
         ws.finish(
@@ -313,16 +329,18 @@ mod tests {
             "最初の通知はサーバーから受信した CloseFrame である必要があります"
         );
         assert_eq!(
+            handler.websocket_close_urls,
+            vec![FIRST_WEBSOCKET_URL.to_string()],
+            "on_websocket_close には接続先 URL が渡される必要があります"
+        );
+        assert_eq!(
             ws.take_close_frame(),
             Some((Some(1000), "TYPE-DISCONNECT".to_string())),
             "Close フレームは通知済みでも最新の値で保持する"
         );
 
         // 通知状態を引き継がない新しい WebSocket インスタンスを作る。
-        let mut next_ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
-            SecureRandom::new(),
-        ));
+        let mut next_ws = new_test_websocket(SECOND_WEBSOCKET_URL);
         next_ws.mark_connected();
         next_ws.detach(
             &mut handler,
@@ -344,6 +362,14 @@ mod tests {
             ),
             "新しい WebSocket の通知は Eof である必要があります"
         );
+        assert_eq!(
+            handler.websocket_close_urls,
+            vec![
+                FIRST_WEBSOCKET_URL.to_string(),
+                SECOND_WEBSOCKET_URL.to_string(),
+            ],
+            "新しい WebSocket の通知には新しい接続先 URL が渡される必要があります"
+        );
     }
 
     /// 確立前・通知済み・切り離し済みの WebSocket では close を開始しないことを確認する。
@@ -351,10 +377,7 @@ mod tests {
     fn close_start_is_noop_outside_established_lifecycle() {
         let mut handler = RecordingHandler::default();
 
-        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
-            SecureRandom::new(),
-        ));
+        let mut ws = new_test_websocket(FIRST_WEBSOCKET_URL);
         assert!(
             !ws.start_local_close(&mut handler, "test")
                 .expect("ローカルクローズの開始に失敗しました")
@@ -368,10 +391,7 @@ mod tests {
             "確立前は on_websocket_close を通知しない"
         );
 
-        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
-            SecureRandom::new(),
-        ));
+        let mut ws = new_test_websocket(FIRST_WEBSOCKET_URL);
         ws.mark_connected();
         ws.handle_close_frame(&mut handler, Some(1000), "SELF-CLOSED".to_string());
         assert!(
@@ -388,10 +408,7 @@ mod tests {
             "通知済みの WebSocket では on_websocket_close を再度呼ばない"
         );
 
-        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
-            SecureRandom::new(),
-        ));
+        let mut ws = new_test_websocket(FIRST_WEBSOCKET_URL);
         ws.mark_connected();
         ws.detach(
             &mut handler,
@@ -418,10 +435,7 @@ mod tests {
     /// 行えることを確認する。
     #[test]
     fn handshake_with_invalid_frame_marks_established() {
-        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            ClientConnectionOptions::new("127.0.0.1", "/signaling"),
-            SecureRandom::new(),
-        ));
+        let mut ws = new_test_websocket(FIRST_WEBSOCKET_URL);
         ws.connect().expect("接続開始に失敗しました");
 
         // クライアントが生成したハンドシェイクリクエストをサーバーへ渡し、
@@ -477,6 +491,11 @@ mod tests {
                 WebSocketCloseReason::Aborted
             ),
             "切断通知は Aborted である必要があります"
+        );
+        assert_eq!(
+            handler.websocket_close_urls,
+            vec![FIRST_WEBSOCKET_URL.to_string()],
+            "Aborted の通知にも接続先 URL が渡される必要があります"
         );
     }
 }

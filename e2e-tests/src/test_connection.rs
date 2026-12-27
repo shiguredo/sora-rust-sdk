@@ -45,7 +45,10 @@ pub enum SoraTestEvent {
     Switched {
         message: String,
     },
-    WebsocketClose(WebSocketCloseReason),
+    WebsocketClose {
+        url: String,
+        reason: WebSocketCloseReason,
+    },
     Message {
         label: String,
         data: Vec<u8>,
@@ -118,8 +121,11 @@ impl SoraConnectionEventHandler for SoraTestEventHandler {
             message: message.to_string(),
         });
     }
-    fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
-        let _ = self.event_tx.send(SoraTestEvent::WebsocketClose(reason));
+    fn on_websocket_close(&mut self, url: &str, reason: WebSocketCloseReason) {
+        let _ = self.event_tx.send(SoraTestEvent::WebsocketClose {
+            url: url.to_string(),
+            reason,
+        });
     }
     fn on_message(&mut self, label: &str, data: &[u8]) {
         let _ = self.event_tx.send(SoraTestEvent::Message {
@@ -515,17 +521,19 @@ impl SoraTestConnection {
 
     /// `on_websocket_close` が通知された回数を返す。
     pub async fn count_websocket_close(&mut self) -> usize {
-        self.count_events(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+        self.count_events(|event| matches!(event, SoraTestEvent::WebsocketClose { .. }))
             .await
     }
 
     /// 条件を満たす `on_websocket_close` の通知回数を返す。
+    ///
+    /// `predicate` には接続先 URL と `WebSocketCloseReason` が渡される。
     pub async fn count_websocket_close_matching<P>(&mut self, predicate: P) -> usize
     where
-        P: Fn(&WebSocketCloseReason) -> bool,
+        P: Fn(&str, &WebSocketCloseReason) -> bool,
     {
         self.count_events(|event| match event {
-            SoraTestEvent::WebsocketClose(reason) => predicate(reason),
+            SoraTestEvent::WebsocketClose { url, reason } => predicate(url, reason),
             _ => false,
         })
         .await
@@ -553,7 +561,7 @@ impl SoraTestConnection {
     ) -> Result<()> {
         self.wait_for_event_count(
             expected,
-            |event| matches!(event, SoraTestEvent::WebsocketClose(_)),
+            |event| matches!(event, SoraTestEvent::WebsocketClose { .. }),
             timeout,
         )
         .await
@@ -574,7 +582,7 @@ impl SoraTestConnection {
         };
         self.event_log[switched_index + 1..]
             .iter()
-            .filter(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+            .filter(|event| matches!(event, SoraTestEvent::WebsocketClose { .. }))
             .count()
     }
 
@@ -649,6 +657,7 @@ impl SoraTestConnection {
 
     /// `on_websocket_close` が指定した条件を満たすまで待つ。
     ///
+    /// `predicate` には接続先 URL と `WebSocketCloseReason` が渡される。
     /// 条件を満たすイベントを受信せずに待機が終了した場合は、`description` と待機エラーを
     /// 含むメッセージで panic する。
     pub async fn wait_for_websocket_close<P>(
@@ -657,28 +666,28 @@ impl SoraTestConnection {
         predicate: P,
         timeout: Duration,
     ) where
-        P: Fn(&WebSocketCloseReason) -> bool,
+        P: Fn(&str, &WebSocketCloseReason) -> bool,
     {
         if let Err(error) = self
             .wait_for_event(
                 |event| match event {
-                    SoraTestEvent::WebsocketClose(reason) => predicate(reason),
+                    SoraTestEvent::WebsocketClose { url, reason } => predicate(url, reason),
                     _ => false,
                 },
                 timeout,
             )
             .await
         {
-            let reasons: Vec<&WebSocketCloseReason> = self
+            let received_events: Vec<(&str, &WebSocketCloseReason)> = self
                 .event_log
                 .iter()
                 .filter_map(|event| match event {
-                    SoraTestEvent::WebsocketClose(reason) => Some(reason),
+                    SoraTestEvent::WebsocketClose { url, reason } => Some((url.as_str(), reason)),
                     _ => None,
                 })
                 .collect();
             panic!(
-                "on_websocket_close が {description} で通知されませんでした: {error} (受信した on_websocket_close: {reasons:?})"
+                "on_websocket_close が {description} で通知されませんでした: {error} (受信した on_websocket_close: {received_events:?})"
             );
         }
     }

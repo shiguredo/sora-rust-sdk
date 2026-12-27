@@ -1115,7 +1115,7 @@ impl SoraConnection {
 
         // 選択された URL を記録する
         self.selected_signaling_url = Some(selected_url.clone());
-        self.connected_signaling_url = Some(selected_url);
+        self.connected_signaling_url = Some(selected_url.clone());
 
         let display_host = format_bracketed_host(&target.host);
         let scheme = if target.tls { "wss" } else { "ws" };
@@ -1134,8 +1134,10 @@ impl SoraConnection {
         );
         let (timer_tx, timer_rx) = mpsc::channel::<TimerId>(16);
         let mut timers = TimerManager::new(timer_tx);
-        let mut ws =
-            SignalingWebSocket::new(WebSocketClientConnection::new(options, SecureRandom::new()));
+        let mut ws = SignalingWebSocket::new(
+            WebSocketClientConnection::new(options, SecureRandom::new()),
+            selected_url,
+        );
         ws.connect()?;
         if flush_ws_output(&mut ws, &mut stream, &mut timers).await? {
             return Ok(websocket_closed_without_close_frame());
@@ -1780,7 +1782,7 @@ impl SoraConnection {
                 )
                 .await?;
                 // リダイレクト先の URL を記録する
-                self.connected_signaling_url = Some(location);
+                self.connected_signaling_url = Some(location.clone());
                 let options = build_client_connection_options(
                     &new_target,
                     &client_info.user_agent,
@@ -1789,10 +1791,10 @@ impl SoraConnection {
                 let (new_timer_tx, new_timer_rx) = mpsc::channel::<TimerId>(16);
                 timers = TimerManager::new(new_timer_tx);
                 timer_rx = new_timer_rx;
-                *ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-                    options,
-                    SecureRandom::new(),
-                ));
+                *ws = SignalingWebSocket::new(
+                    WebSocketClientConnection::new(options, SecureRandom::new()),
+                    location,
+                );
                 ws.connect()?;
                 redirect = true;
                 if flush_ws_output(ws, &mut stream, &mut timers).await? {
@@ -4380,8 +4382,10 @@ mod tests {
         let (timer_tx, timer_rx) = mpsc::channel::<TimerId>(16);
         let mut timers = TimerManager::new(timer_tx);
         let mut client_stream = ClientStream::new_plain(client_tcp);
-        let mut client_ws =
-            SignalingWebSocket::new(WebSocketClientConnection::new(options, SecureRandom::new()));
+        let mut client_ws = SignalingWebSocket::new(
+            WebSocketClientConnection::new(options, SecureRandom::new()),
+            format!("ws://127.0.0.1:{}/signaling", addr.port()),
+        );
         client_ws
             .connect()
             .expect("WebSocket クライアントの接続開始に失敗しました");
@@ -5068,10 +5072,13 @@ mod tests {
         let _ = ready_tx.send(());
 
         let mut stream = ClientStream::new_tls(tls);
-        let mut ws = SignalingWebSocket::new(WebSocketClientConnection::new(
-            ClientConnectionOptions::new("localhost", "/signaling"),
-            SecureRandom::new(),
-        ));
+        let mut ws = SignalingWebSocket::new(
+            WebSocketClientConnection::new(
+                ClientConnectionOptions::new("localhost", "/signaling"),
+                SecureRandom::new(),
+            ),
+            format!("wss://localhost:{}/signaling", addr.port()),
+        );
         let mut buf = vec![0u8; 8192];
         let result = tokio::time::timeout(
             Duration::from_secs(2),
@@ -5176,8 +5183,11 @@ mod tests {
         let mut timers = TimerManager::new(timer_tx);
         let mut client_stream = ClientStream::new_plain(client_tcp);
         let options = ClientConnectionOptions::new("127.0.0.1", "/signaling");
-        let mut client_ws =
-            SignalingWebSocket::new(WebSocketClientConnection::new(options, SecureRandom::new()));
+        let client_websocket_url = format!("ws://127.0.0.1:{}/signaling", addr.port());
+        let mut client_ws = SignalingWebSocket::new(
+            WebSocketClientConnection::new(options, SecureRandom::new()),
+            client_websocket_url.clone(),
+        );
         client_ws
             .connect()
             .expect("WebSocket クライアントの接続開始に失敗しました");
@@ -5288,9 +5298,13 @@ mod tests {
             ),
             "終了理由が ServerClose ではありません: {result:?}"
         );
-        let close_reason = close_rx
+        let (close_url, close_reason) = close_rx
             .try_recv()
             .expect("on_websocket_close が通知されませんでした");
+        assert_eq!(
+            close_url, client_websocket_url,
+            "on_websocket_close には接続先 URL が渡される必要があります"
+        );
         assert!(
             matches!(
                 &close_reason,
@@ -5362,11 +5376,12 @@ mod tests {
             .await;
         });
 
+        let signaling_url = format!("ws://127.0.0.1:{}/signaling", addr.port());
         let (close_tx, mut close_rx) = mpsc::unbounded_channel();
         let context = SoraConnectionContext::new().expect("コンテキスト作成失敗");
         let (connection, _handle) = SoraConnection::builder(
             context,
-            vec![format!("ws://127.0.0.1:{}/signaling", addr.port())],
+            vec![signaling_url.clone()],
             "test-channel".to_string(),
             Role::RecvOnly,
             CloseRecordingHandler { close_tx },
@@ -5380,16 +5395,20 @@ mod tests {
             "不正なフレームで run が Err になる必要があります: {result:?}"
         );
         let mut close_events = Vec::new();
-        while let Ok(reason) = close_rx.try_recv() {
-            close_events.push(reason);
+        while let Ok(event) = close_rx.try_recv() {
+            close_events.push(event);
         }
         assert_eq!(
             close_events.len(),
             1,
             "on_websocket_close は 1 回だけ通知される必要があります: {close_events:?}"
         );
+        assert_eq!(
+            close_events[0].0, signaling_url,
+            "on_websocket_close には接続先 URL が渡される必要があります"
+        );
         assert!(
-            matches!(&close_events[0], WebSocketCloseReason::Aborted),
+            matches!(&close_events[0].1, WebSocketCloseReason::Aborted),
             "WebSocket 確立後の異常終了では Aborted を通知する必要があります"
         );
         server_task.await.expect("サーバータスクが panic しました");
@@ -6933,14 +6952,14 @@ mod tests {
         }
     }
 
-    /// WebSocket のクローズ通知をチャネルへ送るテスト用ハンドラ。
+    /// WebSocket のクローズ通知を URL と理由の組でチャネルへ送るテスト用ハンドラ。
     struct CloseRecordingHandler {
-        close_tx: mpsc::UnboundedSender<WebSocketCloseReason>,
+        close_tx: mpsc::UnboundedSender<(String, WebSocketCloseReason)>,
     }
 
     impl SoraConnectionEventHandler for CloseRecordingHandler {
-        fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
-            let _ = self.close_tx.send(reason);
+        fn on_websocket_close(&mut self, url: &str, reason: WebSocketCloseReason) {
+            let _ = self.close_tx.send((url.to_string(), reason));
         }
     }
 
@@ -6994,7 +7013,7 @@ mod tests {
             self.data_channel_close_labels.push(label.to_string());
         }
 
-        fn on_websocket_close(&mut self, reason: WebSocketCloseReason) {
+        fn on_websocket_close(&mut self, _url: &str, reason: WebSocketCloseReason) {
             self.websocket_close_events.push(reason);
         }
     }
