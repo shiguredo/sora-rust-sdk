@@ -1,6 +1,7 @@
 //! SoraConnectionEventHandler トレイトのデフォルト実装の単体テスト。
 use sora_sdk::{
-    JsonString, Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler,
+    Error, JsonString, Role, SoraConnection, SoraConnectionContext, SoraConnectionEventHandler,
+    WebSocketCloseReason,
 };
 
 /// 全 16 メソッドのデフォルト実装を確認するための空の struct。
@@ -46,7 +47,13 @@ fn default_implementation_has_noop_for_all_methods() {
     // on_data_channel_message, on_data_channel_close は
     // デフォルト実装では何もせず、パニックしない。
     handler.on_switched(&message);
-    handler.on_websocket_close(Some(1000), "正常終了");
+    handler.on_websocket_close(
+        "wss://example.com/signaling",
+        WebSocketCloseReason::CloseFrame {
+            code: Some(1000),
+            reason: "正常終了".to_string(),
+        },
+    );
     handler.on_message("test", b"hello");
     handler.on_data_channel("test");
     handler.on_data_channel_open("test");
@@ -67,7 +74,10 @@ fn partial_override_uses_defaults_for_other_methods() {
     // デフォルト実装のままのメソッドを呼び出してもパニックしない
     handler.on_push(&message);
     handler.on_switched(&message);
-    handler.on_websocket_close(None, "");
+    handler.on_websocket_close(
+        "wss://example.com/signaling",
+        WebSocketCloseReason::Error(Error::WebSocketEof),
+    );
     handler.on_message("test", b"hello");
     handler.on_data_channel("test");
     handler.on_data_channel_open("test");

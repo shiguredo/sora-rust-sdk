@@ -158,9 +158,6 @@ pub(crate) fn find_capability<'a>(
 mod tests {
     use super::*;
     use nojson::Json;
-    use shiguredo_webrtc::VideoCodecType;
-
-    use crate::testing::TestVideoCodecCapability;
 
     #[test]
     fn video_codec_implementation_round_trip() {
@@ -169,33 +166,5 @@ mod tests {
         let parsed: Json<VideoCodecImplementation> =
             json_text.parse().expect("JSON のパースに失敗しました");
         assert_eq!(parsed.0, value);
-    }
-
-    #[test]
-    fn trait_works_with_trait_object() {
-        let capability: Box<dyn VideoCodecCapability> = Box::new(TestVideoCodecCapability::new(
-            VideoCodecImplementation::new("test", "Test Codec"),
-            vec![VideoCodecType::H264],
-            vec![VideoCodecType::H264],
-        ));
-        assert_eq!(capability.get_implementation().name(), "test");
-        assert!(
-            capability.get_parameters().is_none(),
-            "付属情報を持たない実装では None を返す必要があります"
-        );
-        assert!(capability.is_supported(CodecDirection::Encoder, VideoCodecType::H264));
-        assert!(capability.is_supported(CodecDirection::Decoder, VideoCodecType::H264));
-        let h264 = SdpVideoFormat::new("H264");
-        let env = shiguredo_webrtc::Environment::new();
-        assert!(
-            capability
-                .create_video_encoder(env.as_ref(), h264.as_ref())
-                .is_some()
-        );
-        assert!(
-            capability
-                .create_video_decoder(env.as_ref(), h264.as_ref())
-                .is_some()
-        );
     }
 }

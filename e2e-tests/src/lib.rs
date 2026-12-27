@@ -86,6 +86,53 @@ pub fn signaling_urls() -> Result<Vec<String>> {
     Ok(value.split(',').map(|s| s.trim().to_string()).collect())
 }
 
+/// シグナリングメッセージの JSON から `type` を取得する。
+///
+/// JSON でない場合や `type` が文字列でない場合は `None` を返す。
+pub fn signaling_message_type(text: &str) -> Option<String> {
+    let json = RawJson::parse(text).ok()?;
+    let value = json.value();
+    value
+        .to_member("type")
+        .ok()?
+        .required()
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+/// クライアントが送信する disconnect メッセージかどうかを判定する。
+///
+/// Sora クライアント要求仕様の disconnect メッセージに基づき、
+/// JSON の `type` が `"disconnect"` で `reason` が `"NO-ERROR"` の場合に `true` を返す。
+/// JSON でない場合や、`type` と `reason` が文字列でない場合は `false` を返す。
+pub fn is_disconnect_message(text: &str) -> bool {
+    let Ok(json) = RawJson::parse(text) else {
+        return false;
+    };
+    let value = json.value();
+    let message_type: String = match value
+        .to_member("type")
+        .and_then(|v| v.required())
+        .and_then(|v| v.try_into())
+    {
+        Ok(message_type) => message_type,
+        Err(_) => return false,
+    };
+    if message_type != "disconnect" {
+        return false;
+    }
+    let reason: String = match value
+        .to_member("reason")
+        .and_then(|v| v.required())
+        .and_then(|v| v.try_into())
+    {
+        Ok(reason) => reason,
+        Err(_) => return false,
+    };
+    reason == "NO-ERROR"
+}
+
 /// チャネル ID を生成する。
 pub fn generate_channel_id() -> String {
     let prefix = env::var("TEST_CHANNEL_ID_PREFIX").unwrap_or_else(|_| "e2e-test".to_string());

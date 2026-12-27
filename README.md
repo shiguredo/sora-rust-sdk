@@ -242,7 +242,7 @@ impl SoraConnectionEventHandler for MyEventHandler {
     fn on_track(&mut self, transceiver: RtpTransceiver) { /* トラック追加時 */ }
     fn on_remove_track(&mut self, receiver: RtpReceiver) { /* トラック削除時 */ }
     fn on_switched(&mut self, message: &JsonString) { /* switched メッセージ受信時 */ }
-    fn on_websocket_close(&mut self, code: Option<u16>, reason: &str) { /* WebSocket 切断時 */ }
+    fn on_websocket_close(&mut self, url: &str, reason: WebSocketCloseReason) { /* WebSocket クローズ時 */ }
     fn on_message(&mut self, label: &str, data: &[u8]) { /* メッセージ受信時 */ }
     fn on_data_channel(&mut self, label: &str) { /* DataChannel 作成時 */ }
     fn on_data_channel_open(&mut self, label: &str) { /* DataChannel オープン時 */ }
@@ -327,7 +327,24 @@ let connected = handle.connected_signaling_url().await?;
 | `DisconnectReason::PeerConnectionFailed` | 接続確立後の PeerConnection の失敗による終了 |
 
 `run()` が `Err` で終了した場合と、`run()` の future を破棄または abort した場合は、切断理由を取得できません。
-`on_websocket_close` は WebSocket レベルの切断だけを通知するため、接続全体の終了理由としては `run()` の戻り値を使います。
+
+### WebSocket クローズ通知
+
+`SoraConnectionEventHandler::on_websocket_close` は、WebSocket 接続が確立した後にクローズされたときに呼ばれます。1 つの WebSocket 接続について、確立後は必ず 1 回呼ばれます。引数には、クローズした WebSocket が接続していたシグナリング URL と、クローズの契機と詳細を表す `WebSocketCloseReason` が渡されます。URL は接続時に使用した値で、クエリパラメータを含む場合があります。
+
+リダイレクトでは新しい WebSocket 接続が作られるため、1 回の `run()` で複数回呼ばれることがあります。コールバックの URL は、その通知時点の WebSocket が接続していた URL を表します。
+
+| variant | 内容 |
+|---------|------|
+| `CloseFrame { code, reason }` | Sora サーバーから Close フレームを受信した |
+| `SelfClosed` | リダイレクトまたは DataChannel シグナリングへの切替で SDK が WebSocket を閉じ、close handshake が完了した |
+| `Error(error)` | WebSocket のクローズ処理でエラーが発生した |
+| `Aborted` | 接続全体の終了に伴い、WebSocket を閉じる前に `run` が終了した |
+
+variant ごとの詳細は `WebSocketCloseReason` と `SoraConnectionEventHandler::on_websocket_close` の rustdoc を参照してください。
+
+リダイレクトでは旧 WebSocket の close 処理が正常に完了するか、タイムアウトまたはエラーで終わってから、新しい WebSocket に接続します。
+このコールバックは WebSocket レベルの切断だけを通知するため、接続全体の終了理由と `run()` がエラーで終了した場合の詳細は `SoraConnection::run()` の戻り値で取得します。
 
 ### メッセージ受信
 

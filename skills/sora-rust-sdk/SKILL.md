@@ -105,7 +105,7 @@ let context = SoraConnectionContext::new_with_config(config)?;
 | `on_ice_connection_state_change` | `fn on_ice_connection_state_change(&mut self, state: IceConnectionState)` | ICE 接続状態変化時 |
 | `on_ice_gathering_state_change` | `fn on_ice_gathering_state_change(&mut self, state: IceGatheringState)` | ICE 候補収集状態変化時 |
 | `on_switched` | `fn on_switched(&mut self, message: &JsonString)` | switched メッセージ受信時 |
-| `on_websocket_close` | `fn on_websocket_close(&mut self, code: Option<u16>, reason: &str)` | WebSocket 切断時 |
+| `on_websocket_close` | `fn on_websocket_close(&mut self, url: &str, reason: WebSocketCloseReason)` | WebSocket クローズ時 (確立後は 1 WebSocket につき 1 回) |
 | `on_message` | `fn on_message(&mut self, label: &str, data: &[u8])` | `#` プレフィックス DataChannel 受信時 |
 | `on_data_channel` | `fn on_data_channel(&mut self, label: &str)` | DataChannel 作成時 |
 | `on_data_channel_open` | `fn on_data_channel_open(&mut self, label: &str)` | DataChannel オープン時 |
@@ -198,6 +198,17 @@ WebSocket TLS は PEM、TURN-TLS は DER である点に注意。
 | `DisconnectReason::PeerConnectionFailed` | 接続確立後の PeerConnection の失敗による終了 |
 
 `run()` が `Err` で終了した場合と、`run()` の future を破棄または abort した場合は、切断理由を取得できない。
+
+#### WebSocket クローズ通知
+
+`on_websocket_close` は WebSocket 接続の確立後、その接続が閉じるまでに必ず 1 回呼ばれる。引数には、クローズした WebSocket が接続していたシグナリング URL と、クローズの契機と詳細を表す `WebSocketCloseReason` が渡される。リダイレクトでは新しい WebSocket 接続が作られるため、1 回の `run()` で複数回呼ばれることがある。variant ごとの詳細は `WebSocketCloseReason` と `SoraConnectionEventHandler::on_websocket_close` の rustdoc を参照する。
+
+| variant | 内容 |
+|---------|------|
+| `CloseFrame { code, reason }` | Sora サーバーから Close フレームを受信した |
+| `SelfClosed` | リダイレクトまたは DataChannel シグナリングへの切替で SDK が WebSocket を閉じ、close handshake が完了した |
+| `Error(error)` | WebSocket のクローズ処理でエラーが発生した |
+| `Aborted` | 接続全体の終了に伴い、WebSocket を閉じる前に `run` が終了した |
 
 ## 接続設定の型
 
@@ -628,7 +639,7 @@ if let Some(url) = handle.selected_signaling_url().await? {
 |----------|------------------|
 | 入力検証 | `InvalidRole`, `HostEmpty`, `HostInvalidFormat`, `UriParse`, `UrlMissingScheme`, `UrlUnsupportedScheme`, `UrlUserinfoNotSupported`, `UrlFragmentNotAllowed`, `UrlMissingHost` |
 | プロキシ | `ProxyUrlUnsupportedScheme`, `ProxyUrlUserinfoNotSupported`, `ProxyUrlFragmentNotAllowed`, `ProxyUrlMissingHost`, `ProxyUrlPathNotAllowed`, `ProxyUrlQueryNotAllowed`, `ProxyConnectDecode`, `ProxyConnectEncode`, `ProxyConnectResponseMissing`, `ProxyConnectStatusNotSuccessful`, `ProxyConnectTimeout`, `ProxyAuth` |
-| ネットワーク | `DnsResolve`, `NoResolvedAddress`, `TcpConnectTimeout`, `TcpConnect`, `TlsConfig`, `InvalidServerName`, `TlsConnectTimeout`, `TlsConnect`, `Websocket`, `Io`, `ProxyConnectUnexpectedTrailingData` |
+| ネットワーク | `DnsResolve`, `NoResolvedAddress`, `TcpConnectTimeout`, `TcpConnect`, `TlsConfig`, `InvalidServerName`, `TlsConnectTimeout`, `TlsConnect`, `Websocket`, `WebSocketEof`, `WebSocketCloseTimeout`, `Io`, `ProxyConnectUnexpectedTrailingData` |
 | シグナリング | `SignalingUrlsEmpty`, `AllSignalingUrlsFailed { errors }`, `UnsupportedMessageType`, `JsonParse` |
 | WebRTC | `Webrtc`, `SetRemoteDescriptionTimeout`, `SetRemoteDescriptionResponseMissing`, `SetRemoteDescriptionFailed`, `AnswerTimeout`, `AnswerResponseMissing`, `AnswerFailed`, `SetLocalDescriptionTimeout`, `SetLocalDescriptionResponseMissing`, `SetLocalDescriptionFailed`, `SimulcastVideoSenderMissing`, `SimulcastSetParametersFailed`, `DegradationPreferenceSetParametersFailed`, `UnknownDegradationPreference { value }`, `AdaptivePtimeSetParametersFailed`, `CandidateNotSupported` |
 | DataChannel / RPC | `DataChannelMissing`, `DataChannelSendFailed`, `Utf8DecodeFailed`, `RpcTimeout`, `RpcProtocolViolation { id }`, `InvalidDataChannelLabel`, `Redirected` |
@@ -645,6 +656,8 @@ if let Some(url) = handle.selected_signaling_url().await? {
 - **コンテキスト生成は重い**: `SoraConnectionContext::new()` は内部スレッドを 2 本起動するため、プロセスあたり 1 つに集約し `Arc` で共有する。
 - **`connection.run()` はブロッキング**: 別タスクで実行し、外部制御は `SoraConnectionHandle` (Clone) を介する。
 - **接続終了の理由は `run()` の戻り値**: `on_websocket_close` は WebSocket レベルの切断だけを通知するため、接続全体の終了理由としては使えない。
+- **`on_websocket_close` は WebSocket ごとに 1 回**: WebSocket が確立した後に閉じると必ず 1 回呼ばれる。接続先 URL と `WebSocketCloseReason` が引数に渡される。
+- **リダイレクトでは `on_websocket_close` が複数回呼ばれる**: 1 回の `run()` で複数の WebSocket が使われるため、通知は WebSocket ごとに届く。接続全体の終了は `run()` の戻り値で判定する。
 - **コールバックを長時間ブロックしない**: 内部タスクから呼ばれるため、重い処理は自分の async タスクへ転送する。
 - **HTTP プロキシは `http://` のみ**: `https://` プロキシ、パス、クエリ、userinfo はサポート外。
 - **TLS 設定の単位の違い**: WebSocket TLS の証明書は PEM、TURN-TLS の CA 証明書は DER。
