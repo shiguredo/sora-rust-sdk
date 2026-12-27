@@ -519,6 +519,65 @@ impl SoraTestConnection {
             .await
     }
 
+    /// 条件を満たす `on_websocket_close` の通知回数を返す。
+    pub async fn count_websocket_close_matching<P>(&mut self, predicate: P) -> usize
+    where
+        P: Fn(&WebSocketCloseReason) -> bool,
+    {
+        self.count_events(|event| match event {
+            SoraTestEvent::WebsocketClose(reason) => predicate(reason),
+            _ => false,
+        })
+        .await
+    }
+
+    /// WebSocket シグナリングで受信した redirect メッセージの数を返す。
+    ///
+    /// redirect のたびに旧 WebSocket が閉じられ、`on_websocket_close` が通知される。
+    pub async fn count_redirect_messages(&mut self) -> usize {
+        self.count_signaling_message(|signaling_type, direction, text| {
+            signaling_type == SignalingType::WebSocket
+                && direction == SignalingDirection::Received
+                && crate::signaling_message_type(text).as_deref() == Some("redirect")
+        })
+        .await
+    }
+
+    /// `on_websocket_close` の通知回数が `expected` 回以上になるまで待つ。
+    ///
+    /// 待機完了時点の通知回数は呼び出し側で確認する。
+    pub async fn wait_for_websocket_close_count(
+        &mut self,
+        expected: usize,
+        timeout: Duration,
+    ) -> Result<()> {
+        self.wait_for_event_count(
+            expected,
+            |event| matches!(event, SoraTestEvent::WebsocketClose(_)),
+            timeout,
+        )
+        .await
+    }
+
+    /// 最後に受信した switched メッセージより後に通知された
+    /// `on_websocket_close` の回数を返す。
+    ///
+    /// switched メッセージを受信していない場合は 0 を返す。
+    pub fn count_websocket_close_after_switched(&mut self) -> usize {
+        self.collect_pending_events();
+        let Some(switched_index) = self
+            .event_log
+            .iter()
+            .rposition(|event| matches!(event, SoraTestEvent::Switched { .. }))
+        else {
+            return 0;
+        };
+        self.event_log[switched_index + 1..]
+            .iter()
+            .filter(|event| matches!(event, SoraTestEvent::WebsocketClose(_)))
+            .count()
+    }
+
     /// 述語を満たすイベントを待つ。
     ///
     /// 呼び出し時点までに受信済みのイベントを先に確認し、
@@ -529,13 +588,35 @@ impl SoraTestConnection {
     where
         P: Fn(&SoraTestEvent) -> bool,
     {
+        self.wait_for_event_count(1, predicate, timeout).await
+    }
+
+    /// 述語を満たすイベントが `expected` 件以上になるまで待つ。
+    ///
+    /// 呼び出し時点までに受信済みのイベントも数に含める。
+    /// 条件を満たす前に待機が終了した場合は `Err` を返す。
+    /// 待機中に受信したイベントはすべてイベントログへ追加する。
+    pub async fn wait_for_event_count<P>(
+        &mut self,
+        expected: usize,
+        predicate: P,
+        timeout: Duration,
+    ) -> Result<()>
+    where
+        P: Fn(&SoraTestEvent) -> bool,
+    {
         // まず過去ログを確認し、既に条件を満たしていれば即座に成功させる。
         self.collect_pending_events();
-        if self.event_log.iter().any(&predicate) {
+        let mut count = self
+            .event_log
+            .iter()
+            .filter(|event| predicate(event))
+            .count();
+        if count >= expected {
             return Ok(());
         }
 
-        // 過去ログで見つからない場合のみ、受信待機しながらログを増やして判定する。
+        // 過去ログで条件を満たさない場合のみ、受信待機しながらログを増やして判定する。
         let deadline = Instant::now() + timeout;
         loop {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -558,7 +639,10 @@ impl SoraTestConnection {
             let matched = predicate(&event);
             self.event_log.push(event);
             if matched {
-                return Ok(());
+                count += 1;
+                if count >= expected {
+                    return Ok(());
+                }
             }
         }
     }
@@ -575,17 +659,28 @@ impl SoraTestConnection {
     ) where
         P: Fn(&WebSocketCloseReason) -> bool,
     {
-        self.wait_for_event(
-            |event| match event {
-                SoraTestEvent::WebsocketClose(reason) => predicate(reason),
-                _ => false,
-            },
-            timeout,
-        )
-        .await
-        .unwrap_or_else(|error| {
-            panic!("on_websocket_close が {description} で通知されませんでした: {error}")
-        });
+        if let Err(error) = self
+            .wait_for_event(
+                |event| match event {
+                    SoraTestEvent::WebsocketClose(reason) => predicate(reason),
+                    _ => false,
+                },
+                timeout,
+            )
+            .await
+        {
+            let reasons: Vec<&WebSocketCloseReason> = self
+                .event_log
+                .iter()
+                .filter_map(|event| match event {
+                    SoraTestEvent::WebsocketClose(reason) => Some(reason),
+                    _ => None,
+                })
+                .collect();
+            panic!(
+                "on_websocket_close が {description} で通知されませんでした: {error} (受信した on_websocket_close: {reasons:?})"
+            );
+        }
     }
 
     pub async fn wait_for_notify<P>(&mut self, predicate: P, timeout: Duration) -> Result<()>

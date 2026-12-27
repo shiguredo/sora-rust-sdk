@@ -158,11 +158,12 @@ async fn server_close_message_terminates_run_while_websocket_connected() {
         .await
         .expect("signaling DataChannel の open が観測されませんでした");
 
-    // API request 開始前に on_websocket_close が未通知であることを確認する。
-    let websocket_close_count_before_api = connection.count_websocket_close().await;
+    // API request 開始前に、現在の WebSocket で on_websocket_close が
+    // 通知されていないことを確認する。
     assert_eq!(
-        websocket_close_count_before_api, 0,
-        "API request 開始前に on_websocket_close が通知されていてはいけません"
+        connection.count_websocket_close_after_switched(),
+        0,
+        "API request 開始前に現在の WebSocket の on_websocket_close が通知されていてはいけません"
     );
 
     // クライアントから disconnect() は呼ばず、DisconnectChannel API で Sora 側から切断する。
@@ -206,10 +207,27 @@ async fn server_close_message_terminates_run_while_websocket_connected() {
             Duration::from_secs(10),
         )
         .await;
+    let close_frame_count = connection
+        .count_websocket_close_matching(|reason| {
+            matches!(
+                reason,
+                WebSocketCloseReason::CloseFrame {
+                    code: Some(1000),
+                    reason: actual,
+                } if actual == "DISCONNECTED-API"
+            )
+        })
+        .await;
+    assert_eq!(
+        close_frame_count, 1,
+        "server Close で DISCONNECTED-API の CloseFrame は 1 回だけ通知される必要があります"
+    );
+    let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(
-        websocket_close_count, 1,
-        "server Close で on_websocket_close は 1 回だけ通知される必要があります"
+        websocket_close_count,
+        redirect_count + 1,
+        "server Close で on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
 
     assert_data_channel_close_notified_exactly_once(&mut connection).await;
@@ -243,13 +261,29 @@ async fn server_close_message_terminates_run_after_websocket_closed() {
 
     // SDK が WebSocket を自分から閉じるまで待つ。
     // 全 DataChannel オープンから 10 秒後に閉じるため、余裕を見て 20 秒で待つ。
-    connection
-        .wait_for_websocket_close(
-            "switched 後の自己クローズの SelfClosed",
-            |reason| matches!(reason, WebSocketCloseReason::SelfClosed),
-            Duration::from_secs(20),
-        )
+    // redirect で旧 WebSocket が閉じた場合の通知は、新しい WebSocket の
+    // switched より前に済んでいる。
+    let websocket_close_count_before = connection.count_websocket_close().await;
+    let self_closed_count_before = connection
+        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
         .await;
+    connection
+        .wait_for_websocket_close_count(websocket_close_count_before + 1, Duration::from_secs(20))
+        .await
+        .unwrap_or_else(|error| panic!("switched 後の自己クローズが通知されませんでした: {error}"));
+    assert_eq!(
+        connection.count_websocket_close_after_switched(),
+        1,
+        "switched 後に通知された on_websocket_close は 1 回だけである必要があります"
+    );
+    let self_closed_count_after = connection
+        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .await;
+    assert_eq!(
+        self_closed_count_after,
+        self_closed_count_before + 1,
+        "switched 後の自己クローズは SelfClosed として通知される必要があります"
+    );
 
     // クライアントから disconnect() は呼ばず、DisconnectChannel API で Sora 側から切断する。
     disconnect_channel(&api_url, &channel_id)
@@ -274,12 +308,14 @@ async fn server_close_message_terminates_run_after_websocket_closed() {
         "server Close の理由は close メッセージが通知した code と reason になる必要があります"
     );
 
-    // SDK が自分で WebSocket を閉じた時点で on_websocket_close は 1 回通知される。
+    // SDK が自分で WebSocket を閉じた時点で on_websocket_close は通知済みであり、
     // server Close メッセージの処理で追加通知されない。
+    let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(
-        websocket_close_count, 1,
-        "WebSocket 切断後の server Close で on_websocket_close は 1 回だけ通知される必要があります"
+        websocket_close_count,
+        redirect_count + 1,
+        "WebSocket 切断後の server Close で on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
 
     assert_data_channel_close_notified_exactly_once(&mut connection).await;

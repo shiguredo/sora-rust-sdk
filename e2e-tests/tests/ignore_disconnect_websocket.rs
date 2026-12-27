@@ -30,13 +30,29 @@ async fn test_recvonly_ignore_disconnect_websocket_keeps_signaling() {
 
     // SDK が WebSocket を自分から閉じるまで待つ。
     // 全 DataChannel オープン + 10 秒 + 余裕を見て 60 秒。
-    connection
-        .wait_for_websocket_close(
-            "switched 後の自己クローズの SelfClosed",
-            |reason| matches!(reason, WebSocketCloseReason::SelfClosed),
-            Duration::from_secs(60),
-        )
+    // redirect で旧 WebSocket が閉じた場合の通知は、新しい WebSocket の
+    // switched より前に済んでいる。
+    let websocket_close_count_before = connection.count_websocket_close().await;
+    let self_closed_count_before = connection
+        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
         .await;
+    connection
+        .wait_for_websocket_close_count(websocket_close_count_before + 1, Duration::from_secs(60))
+        .await
+        .unwrap_or_else(|error| panic!("switched 後の自己クローズが通知されませんでした: {error}"));
+    assert_eq!(
+        connection.count_websocket_close_after_switched(),
+        1,
+        "switched 後に通知された on_websocket_close は 1 回だけである必要があります"
+    );
+    let self_closed_count_after = connection
+        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .await;
+    assert_eq!(
+        self_closed_count_after,
+        self_closed_count_before + 1,
+        "switched 後の自己クローズは SelfClosed として通知される必要があります"
+    );
 
     // WebSocket クローズ後も DataChannel 経由で stats が取得できることを確認する。
     // バグがある場合は run task が早期終了し、command channel が切れて
@@ -57,9 +73,11 @@ async fn test_recvonly_ignore_disconnect_websocket_keeps_signaling() {
         .expect("disconnect に失敗しました");
 
     // switched 後の自己クローズについて、on_websocket_close は 1 回だけ通知される。
+    let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(
-        websocket_close_count, 1,
-        "switched 後の自己クローズで on_websocket_close は 1 回だけ通知される必要があります"
+        websocket_close_count,
+        redirect_count + 1,
+        "switched 後の自己クローズで on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
 }

@@ -62,10 +62,27 @@ async fn disconnect_reason_is_client_disconnect() {
             Duration::from_secs(10),
         )
         .await;
+    let close_frame_count = connection
+        .count_websocket_close_matching(|reason| {
+            matches!(
+                reason,
+                WebSocketCloseReason::CloseFrame {
+                    code: Some(1000),
+                    reason: actual,
+                } if actual == "TYPE-DISCONNECT"
+            )
+        })
+        .await;
+    assert_eq!(
+        close_frame_count, 1,
+        "クライアントからの切断で TYPE-DISCONNECT の CloseFrame は 1 回だけ通知される必要があります"
+    );
+    let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(
-        websocket_close_count, 1,
-        "クライアントからの切断で on_websocket_close は 1 回だけ通知される必要があります"
+        websocket_close_count,
+        redirect_count + 1,
+        "クライアントからの切断で on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
 }
 
@@ -87,23 +104,41 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling() {
         .await
         .expect("switched 通知の受信がタイムアウトしました");
     // SDK が WebSocket を自分で閉じて DataChannel シグナリングへ切り替えるとき、
-    // SelfClosed が通知される。
-    connection
-        .wait_for_websocket_close(
-            "SelfClosed",
-            |reason| matches!(reason, WebSocketCloseReason::SelfClosed),
-            Duration::from_secs(60),
-        )
+    // switched 後に現在の WebSocket の SelfClosed が通知される。
+    // redirect で旧 WebSocket が閉じた場合の通知は、新しい WebSocket の switched
+    // より前に済んでいる。
+    let websocket_close_count_before = connection.count_websocket_close().await;
+    let self_closed_count_before = connection
+        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
         .await;
+    connection
+        .wait_for_websocket_close_count(websocket_close_count_before + 1, Duration::from_secs(60))
+        .await
+        .unwrap_or_else(|error| panic!("switched 後の自己クローズが通知されませんでした: {error}"));
+    assert_eq!(
+        connection.count_websocket_close_after_switched(),
+        1,
+        "switched 後に通知された on_websocket_close は 1 回だけである必要があります"
+    );
+    let self_closed_count_after = connection
+        .count_websocket_close_matching(|reason| matches!(reason, WebSocketCloseReason::SelfClosed))
+        .await;
+    assert_eq!(
+        self_closed_count_after,
+        self_closed_count_before + 1,
+        "switched 後の自己クローズは SelfClosed として通知される必要があります"
+    );
 
     connection
         .disconnect_and_wait(Duration::from_secs(10))
         .await
         .expect("disconnect に失敗しました");
+    let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(
-        websocket_close_count, 1,
-        "switched 後の自己クローズで on_websocket_close は 1 回だけ通知される必要があります"
+        websocket_close_count,
+        redirect_count + 1,
+        "switched 後の自己クローズで on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
 }
 
@@ -153,11 +188,12 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling_with_w
         .await
         .unwrap_or_else(|error| panic!("全 DataChannel の open の待機に失敗しました: {error}"));
 
-    // 切断前は WebSocket が接続中であり、on_websocket_close は通知されていない。
-    let websocket_close_count_before = connection.count_websocket_close().await;
+    // 切断前は現在の WebSocket が接続中であり、最後の switched 後に
+    // on_websocket_close は通知されていない。
     assert_eq!(
-        websocket_close_count_before, 0,
-        "切断前に on_websocket_close が通知されていてはいけません"
+        connection.count_websocket_close_after_switched(),
+        0,
+        "切断前に現在の WebSocket の on_websocket_close が通知されていてはいけません"
     );
 
     connection
@@ -204,10 +240,27 @@ async fn disconnect_reason_is_client_disconnect_on_data_channel_signaling_with_w
             Duration::from_secs(10),
         )
         .await;
+    let close_frame_count = connection
+        .count_websocket_close_matching(|reason| {
+            matches!(
+                reason,
+                WebSocketCloseReason::CloseFrame {
+                    code: Some(1000),
+                    reason: actual,
+                } if actual == "TYPE-DISCONNECT"
+            )
+        })
+        .await;
+    assert_eq!(
+        close_frame_count, 1,
+        "DataChannel シグナリング併用時のクライアントからの切断で TYPE-DISCONNECT の CloseFrame は 1 回だけ通知される必要があります"
+    );
+    let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(
-        websocket_close_count, 1,
-        "DataChannel シグナリング併用時のクライアントからの切断で on_websocket_close は 1 回だけ通知される必要があります"
+        websocket_close_count,
+        redirect_count + 1,
+        "DataChannel シグナリング併用時のクライアントからの切断で on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
 }
 
@@ -348,9 +401,11 @@ async fn disconnect_reason_is_websocket_closed_on_closed_without_close_frame() {
             Duration::from_secs(10),
         )
         .await;
+    let redirect_count = connection.count_redirect_messages().await;
     let websocket_close_count = connection.count_websocket_close().await;
     assert_eq!(
-        websocket_close_count, 1,
-        "Close フレームを伴わない WebSocket の切断で on_websocket_close は 1 回だけ通知される必要があります"
+        websocket_close_count,
+        redirect_count + 1,
+        "Close フレームを伴わない WebSocket の切断で on_websocket_close は WebSocket ごとに 1 回ずつ通知される必要があります (redirect {redirect_count} 回)"
     );
 }
