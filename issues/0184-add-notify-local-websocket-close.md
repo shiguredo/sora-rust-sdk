@@ -1,7 +1,7 @@
 # ローカルで閉じた WebSocket も on_websocket_close で通知する
 
 - Created: 2026-12-25
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-27
 - Branch: feature/add-notify-local-websocket-close
 - Polished: {YYYY-MM-DD}
 
@@ -82,3 +82,13 @@ WebSocket をローカルに閉じた場合にも、`SoraConnectionEventHandler:
 - `0173-change-return-disconnect-reason.md`
 - `0145-bug-fix-close-handshake-error-on-user-disconnect.md`
 - `0009-feature-on-websocket-close-callback.md`
+
+## 解決方法
+
+`SoraConnectionEventHandler::on_websocket_close` の引数を接続先 URL と `WebSocketCloseReason` に変更した。URL は初回接続では選択された URL、redirect 後は redirect 先の URL を渡し、クエリパラメータもそのまま保持する。1 回の `run()` で redirect により複数の WebSocket が使われる場合も、WebSocket ごとに URL とクローズ通知を対応付ける。
+
+`WebSocketCloseReason` に `CloseFrame` / `SelfClosed` / `Error` / `Aborted` を追加し、`Error` に `WebSocketEof` と `WebSocketCloseTimeout` を追加した。`SignalingWebSocket` で WebSocket の接続確立、ローカルクローズ、通知済み、切り離しのライフサイクルを管理し、確立後の WebSocket ごとに `on_websocket_close` を 1 回通知する。
+
+redirect と `ignore_disconnect_websocket=true` の `switched` 後の自己クローズは `SelfClosed` として通知する。ユーザー主導の切断と server Close メッセージからの終了では、SDK から先に Close フレームを送らず、サーバーが送る Close フレームの code と reason を `CloseFrame` として通知する。Close フレームを伴わない切断は `Error(WebSocketEof)`、close handshake のタイムアウトは `Error(WebSocketCloseTimeout)` として通知する。
+
+単体テストと実 Sora に接続する E2E テストを追加し、初期接続、redirect の旧 WebSocket と新しい WebSocket、DataChannel シグナリング切替、ユーザー主導の切断、Close フレームを伴わない切断で、通知回数と URL、Close 理由を確認するようにした。`README.md`、`docs/SORA_CPP_SDK.md`、`skills/sora-rust-sdk/SKILL.md`、`CHANGES.md` を新しい API と挙動に合わせて更新した。
