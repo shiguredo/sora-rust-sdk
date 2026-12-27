@@ -183,7 +183,7 @@ impl<R: RandomSource> SignalingWebSocket<R> {
                 self.lifecycle = WebSocketLifecycle::LocalClosing;
                 Ok(true)
             }
-            ConnectionState::Closing => {
+            ConnectionState::Closing | ConnectionState::Closed => {
                 self.lifecycle = WebSocketLifecycle::LocalClosing;
                 Ok(true)
             }
